@@ -105,7 +105,10 @@ jobs:
 
       - uses: crazy-max/ghaction-chocolatey@v3
         with:
-          args: install zip unzip pkgconfiglite
+          # 预装构建所需工具。注意不装 vulkan-sdk：华为 fork 的 xtask 内部会尝试
+          # 用 -Verb runAs 提权装它（体积大且易失败），而 Windows 服务端构建
+          # 并不需要 Vulkan（build.rs 的 vulkan probe 只在 Linux 生效）。
+          args: install zip unzip llvm pkgconfiglite
 
       # 关键：补齐被 .gitignore 排除的 wgpu-hal-huawei 占位 crate
       # PYTHONIOENCODING 兜底控制台编码，避免中文输出触发 UnicodeEncodeError
@@ -115,8 +118,12 @@ jobs:
           PYTHONIOENCODING: utf-8
         run: python scripts/huawei/prepare_placeholder_crates.py
 
+      # --ci 作为 skip_admin_priv 传入，内部跳过 choco install vulkan-sdk 的提权步骤
+      # （vulkan 只用于 Linux 服务端，Windows 不需要）
       - name: 准备依赖
-        run: cargo xtask prepare-deps --platform windows
+        env:
+          RUST_BACKTRACE: 1
+        run: cargo xtask prepare-deps --platform windows --ci
 
       # --gpl: 编入 FFmpeg/x264 CPU 软编码后端（VideoEncoderSW），随包 avcodec-*.dll
       # --ci:  CI 打包配置
