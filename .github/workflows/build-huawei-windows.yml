@@ -126,11 +126,11 @@ jobs:
           $log = "$env:RUNNER_TEMP\prepare-deps.log"
           cargo xtask prepare-deps --platform windows *>&1 | Tee-Object -FilePath $log
           $code = $LASTEXITCODE
-          "" >> $env:GITHUB_STEP_SUMMARY
-          "### prepare-deps 输出 (exit=$code)" >> $env:GITHUB_STEP_SUMMARY
-          '```' >> $env:GITHUB_STEP_SUMMARY
-          if (Test-Path $log) { Get-Content -LiteralPath $log -Tail 80 >> $env:GITHUB_STEP_SUMMARY }
-          '```' >> $env:GITHUB_STEP_SUMMARY
+          if ($code -ne 0) {
+            $err = if (Test-Path $log) { (Get-Content -LiteralPath $log -Tail 25) -join ' ' } else { '(无日志)' }
+            $err = $err -replace '%','%25' -replace "`r",' '
+            Write-Host "::error title=prepare-deps failed::$err"
+          }
           exit $code
 
       # --gpl: 编入 FFmpeg/x264 CPU 软编码后端（VideoEncoderSW），随包 avcodec-*.dll
