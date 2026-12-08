@@ -117,10 +117,21 @@ jobs:
 
       # 对齐上游已验证写法：内部 choco 装 zip/unzip/llvm/cmake/pkgconfiglite
       # （vulkan-sdk 已从华为 fork 的依赖列表移除，避免提权安装大包失败）
+      # 输出同时写入 job summary，便于在 Actions 页面直接看到失败原因。
       - name: 准备依赖
+        shell: pwsh
         env:
           RUST_BACKTRACE: 1
-        run: cargo xtask prepare-deps --platform windows
+        run: |
+          $log = "$env:RUNNER_TEMP\prepare-deps.log"
+          cargo xtask prepare-deps --platform windows *>&1 | Tee-Object -FilePath $log
+          $code = $LASTEXITCODE
+          "" >> $env:GITHUB_STEP_SUMMARY
+          "### prepare-deps 输出 (exit=$code)" >> $env:GITHUB_STEP_SUMMARY
+          '```' >> $env:GITHUB_STEP_SUMMARY
+          if (Test-Path $log) { Get-Content -LiteralPath $log -Tail 80 >> $env:GITHUB_STEP_SUMMARY }
+          '```' >> $env:GITHUB_STEP_SUMMARY
+          exit $code
 
       # --gpl: 编入 FFmpeg/x264 CPU 软编码后端（VideoEncoderSW），随包 avcodec-*.dll
       # --ci:  CI 打包配置
