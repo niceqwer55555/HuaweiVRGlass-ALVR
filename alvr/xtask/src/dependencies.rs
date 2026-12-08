@@ -82,11 +82,9 @@ pub fn prepare_windows_deps(skip_admin_priv: bool) {
     sh.create_dir(&deps_path).unwrap();
 
     if !skip_admin_priv {
-        choco_install(
-            &sh,
-            &["zip", "unzip", "llvm", "vulkan-sdk", "pkgconfiglite"],
-        )
-        .unwrap();
+        // 对齐上游稳定配置：vulkan-sdk 体积大且需提权，在 CI runner 上极易失败；
+        // Windows 服务端构建不需要 Vulkan（build.rs 的 vulkan probe 仅在 Linux 生效）。
+        choco_install(&sh, &["zip", "unzip", "llvm", "cmake", "pkgconfiglite"]).unwrap();
     }
 
     prepare_x264_windows(&deps_path);
