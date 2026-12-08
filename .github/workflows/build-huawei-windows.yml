@@ -97,13 +97,22 @@ jobs:
         with:
           submodules: true
 
+      # 必须显式安装 Python：windows-latest 上的 `python` 可能是 Microsoft Store
+      # 占位符（执行即秒退），导致占位 crate 重建步骤 2 秒内失败。
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
       - uses: crazy-max/ghaction-chocolatey@v3
         with:
           args: install zip unzip pkgconfiglite
 
       # 关键：补齐被 .gitignore 排除的 wgpu-hal-huawei 占位 crate
+      # PYTHONIOENCODING 兜底控制台编码，避免中文输出触发 UnicodeEncodeError
       - name: 重建占位依赖 crate
         shell: pwsh
+        env:
+          PYTHONIOENCODING: utf-8
         run: python scripts/huawei/prepare_placeholder_crates.py
 
       - name: 准备依赖
@@ -194,6 +203,11 @@ jobs:
         with:
           submodules: true
 
+      # 显式安装 Python，避免 windows-latest 的 Store 占位符导致秒退
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -208,6 +222,8 @@ jobs:
       # 客户端需要 wgpu-hal + openxrs-huawei 全部占位 crate
       - name: 重建占位依赖 crate（含 openxrs）
         shell: pwsh
+        env:
+          PYTHONIOENCODING: utf-8
         run: python scripts/huawei/prepare_placeholder_crates.py --include-openxrs
 
       # 下载私有 SDK Release（含 openxrs-huawei / loader / bridge.jar / prompt.aar）

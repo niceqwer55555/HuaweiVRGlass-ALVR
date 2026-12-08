@@ -33,6 +33,14 @@ import time
 import urllib.request
 from pathlib import Path
 
+# Windows 控制台默认编码可能是 cp1252/GBK，中文 print 会抛 UnicodeEncodeError
+# 导致脚本在第一行输出就秒退（CI 里表现为 2 秒内失败）。强制 UTF-8 + 容错替换。
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEPS_ROOT = REPO_ROOT / "deps"
 CRATES_BASE = "https://static.crates.io/crates"
