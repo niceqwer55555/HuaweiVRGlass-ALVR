@@ -60,8 +60,22 @@ void VideoEncoderNVENC::Initialize() {
         m_NvNecoder->CreateEncoder(&initializeParams);
     } catch (NVENCException e) {
         if (e.getErrorCode() == NV_ENC_ERR_INVALID_PARAM) {
+            // Report the codec that actually failed instead of always blaming H.265. Turing GPUs
+            // (e.g. RTX 2070S) have no AV1 encoder, and some drivers reject 10-bit H.264; both
+            // surface as NV_ENC_ERR_INVALID_PARAM and previously produced a misleading message.
+            const char* codecName = "H.264";
+            if (m_codec == ALVR_CODEC_HEVC) {
+                codecName = "HEVC/H.265";
+            } else if (m_codec == ALVR_CODEC_AV1) {
+                codecName = "AV1";
+            }
             throw MakeException(
-                "This GPU does not support H.265 encoding. (NvEncoderCuda NV_ENC_ERR_INVALID_PARAM)"
+                "NvEnc rejected %s encoding on this GPU (NV_ENC_ERR_INVALID_PARAM). "
+                "Use H.264 8-bit: Turing cards cannot encode AV1 and Huawei's decoder only "
+                "handles H.264. Code=%d %hs",
+                codecName,
+                e.getErrorCode(),
+                e.what()
             );
         }
         throw MakeException("NvEnc CreateEncoder failed. Code=%d %hs", e.getErrorCode(), e.what());

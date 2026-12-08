@@ -1,0 +1,372 @@
+name: Build Huawei VR Glass ALVR
+
+# =============================================================================
+# 华为 VR Glass ALVR 自动编译 + 上传工作流
+#
+# 产物：
+#   - Windows 串流服务端（--gpl 内置 x264 软编 + NVENC 修复 + 华为配置脚本）
+#   - Android 华为魔改客户端（可选，需私有 SDK，见下文）
+#
+# 触发：
+#   - 手动 workflow_dispatch（可填 tag / 标题 / 是否预发布 / 是否构建客户端）
+#   - push huawei-vr-glass-v* 或 v* 标签 -> 自动发布 Release
+#
+# -----------------------------------------------------------------------------
+# 安全原则：绝不把 PAT 明文写进本文件。所有凭证走 secrets / vars：
+#   - GH_TOKEN  : 发布 Release 用。默认用内置 GITHUB_TOKEN；跨仓库发布时设 RELEASE_PAT
+#   - SDK_PAT   : 下载私有 SDK Release 用（fine-grained token，只读 SDK 仓库）
+#   - vars.SDK_REPO / vars.SDK_TAG : 私有 SDK 所在仓库与 Release 标签
+# 私有 SDK 二进制（MB 级）放 GitHub Secret 会超 64KB 上限，必须放私有 Release。
+# 详见 .github/CI-SETUP.md
+# =============================================================================
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag，例如 huawei-vr-glass-v0.5.1"
+        required: true
+        default: "huawei-vr-glass-v0.5.1"
+      release_name:
+        description: "Release 标题"
+        required: false
+        default: "Huawei VR Glass ALVR"
+      prerelease:
+        description: "标记为预发布"
+        type: boolean
+        required: false
+        default: false
+      publish_release:
+        description: "创建/推送 GitHub Release（false = 仅编译 + artifact）"
+        type: boolean
+        required: false
+        default: true
+      build_client:
+        description: "是否构建华为魔改 Android 客户端（需配置私有 SDK，见 CI-SETUP.md）"
+        type: boolean
+        required: false
+        default: true
+  push:
+    tags:
+      - "huawei-vr-glass-v*"
+      - "v*"
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  RUST_BACKTRACE: 1
+
+jobs:
+  # ── 校验：Dashboard 与 Rust 工作区编译检查 ────────────────────────────────
+  verify:
+    name: 校验 Dashboard (Ubuntu)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: 安装系统依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config cmake nasm libx264-dev
+
+      - uses: Swatinem/rust-cache@v2
+
+      # 关键：补齐被 .gitignore 排除的 wgpu-hal-huawei 占位 crate，
+      # 否则根 Cargo.toml 的 [patch.crates-io] 会让所有 cargo 命令失败。
+      - name: 重建占位依赖 crate
+        run: python3 scripts/huawei/prepare_placeholder_crates.py
+
+      # 信息性检查：华为魔改的图形依赖在 Linux 上可能不可编译，
+      # 用 continue-on-error 避免阻断核心构建与发布。
+      - name: cargo check
+        continue-on-error: true
+        run: cargo check -p alvr_dashboard --bins
+
+  # ── 服务端：Windows 串流端（核心产物，含 NVENC/x264 修复）────────────────
+  build-server-windows:
+    name: 服务端 (Windows, GPL/x264)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - uses: crazy-max/ghaction-chocolatey@v3
+        with:
+          args: install zip unzip pkgconfiglite
+
+      # 关键：补齐被 .gitignore 排除的 wgpu-hal-huawei 占位 crate
+      - name: 重建占位依赖 crate
+        shell: pwsh
+        run: python scripts/huawei/prepare_placeholder_crates.py
+
+      - name: 准备依赖
+        run: cargo xtask prepare-deps --platform windows
+
+      # --gpl: 编入 FFmpeg/x264 CPU 软编码后端（VideoEncoderSW），随包 avcodec-*.dll
+      # --ci:  CI 打包配置
+      - name: 编译服务端
+        run: cargo xtask build-streamer --platform windows --ci --gpl
+
+      - name: 暂存产物 + 注入华为专版脚本
+        id: stage
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $repo = (Get-Location).Path
+
+          # build-streamer 产出目录；兜底兼容 package-streamer 的 zip 产物
+          $built = Join-Path $repo 'build\alvr_streamer_windows'
+          if (-not (Test-Path -LiteralPath $built -PathType Container)) {
+            $zip = Join-Path $repo 'build\alvr_streamer_windows.zip'
+            if (Test-Path -LiteralPath $zip -PathType Leaf) {
+              $unpack = Join-Path $repo 'build\_unpacked'
+              Expand-Archive -LiteralPath $zip -DestinationPath $unpack -Force
+              $built = $unpack
+            } else {
+              throw "未找到服务端构建产物：$built（也没有 alvr_streamer_windows.zip）"
+            }
+          }
+
+          $stage = Join-Path $repo 'build\huawei_release_stage'
+          if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+          New-Item -ItemType Directory -Path $stage -Force | Out-Null
+
+          # 排除会话状态与内部归档
+          Get-ChildItem -LiteralPath $built -Force |
+            Where-Object {
+              $_.Name -notin @('session.json','session_old.json','session_log.txt','crash_log.txt') -and
+              $_.Extension -notin @('.zip','.7z')
+            } |
+            Copy-Item -Destination $stage -Recurse -Force
+
+          # 许可证
+          $licenses = Join-Path $stage 'licenses'
+          New-Item -ItemType Directory -Path $licenses -Force | Out-Null
+          Copy-Item -LiteralPath (Join-Path $repo 'LICENSE') -Destination (Join-Path $licenses 'ALVR-MIT.txt') -Force
+          Copy-Item -LiteralPath (Join-Path $repo 'alvr\dashboard\resources\Noto-CJK-LICENSE.txt') -Destination (Join-Path $licenses 'Noto-CJK-OFL.txt') -Force -ErrorAction SilentlyContinue
+          Copy-Item -LiteralPath (Join-Path $repo 'alvr\dashboard\resources\MaterialSymbols-LICENSE.txt') -Destination (Join-Path $licenses 'Material-Symbols-Apache-2.0.txt') -Force -ErrorAction SilentlyContinue
+
+          # 华为专版脚本（用户解压后运行，修复 RTX2070S 硬编 + 麒麟9000 解码）
+          $scripts = Join-Path $repo 'scripts\huawei'
+          Copy-Item -LiteralPath (Join-Path $scripts 'README.md') -Destination (Join-Path $stage '华为专版说明.md') -Force -ErrorAction SilentlyContinue
+          Copy-Item -LiteralPath (Join-Path $scripts 'apply-verified-profile.ps1') -Destination (Join-Path $stage '应用华为已验收配置.ps1') -Force
+          Copy-Item -LiteralPath (Join-Path $scripts 'fix-rtx2070s-kirin9000.ps1') -Destination (Join-Path $stage '修复RTX2070S与麒麟9000.ps1') -Force
+          Copy-Item -LiteralPath (Join-Path $scripts 'apply-software-encoding.ps1') -Destination (Join-Path $stage '应用软件编码.ps1') -Force -ErrorAction SilentlyContinue
+          Copy-Item -LiteralPath (Join-Path $scripts 'auto-install-driver.ps1') -Destination $stage -Force -ErrorAction SilentlyContinue
+          Copy-Item -LiteralPath (Join-Path $scripts 'auto-vr-mode.ps1') -Destination $stage -Force -ErrorAction SilentlyContinue
+
+          $artifacts = Join-Path $repo 'artifacts'
+          New-Item -ItemType Directory -Path $artifacts -Force | Out-Null
+          $zipOut = Join-Path $artifacts 'HuaweiVRGlass-ALVR-Windows.zip'
+          if (Test-Path -LiteralPath $zipOut) { Remove-Item -LiteralPath $zipOut -Force }
+          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zipOut -CompressionLevel Optimal
+
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zipOut).Hash
+          "zip=$zipOut" >> $env:GITHUB_OUTPUT
+          "hash=$hash" >> $env:GITHUB_OUTPUT
+          Write-Host "Packed: $zipOut"
+          Write-Host "SHA256: $hash"
+
+      - name: 上传服务端产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: server-windows
+          path: ${{ steps.stage.outputs.zip }}
+          if-no-files-found: error
+
+  # ── 客户端：华为魔改 Android APK（可选，依赖私有 SDK）─────────────────────
+  # 私有 SDK 二进制放私有 Release，用 SDK_PAT 下载（Secret 放不下 MB 级文件）。
+  # 未配置 secrets.SDK_PAT 时本 job 自动跳过，不影响服务端发布。
+  build-client-android:
+    name: 客户端 (Android, 华为魔改)
+    runs-on: windows-latest
+    # 不在这里用 if 跳过整个 job：否则 needs 它的 release job 会被连带跳过。
+    # 改为在步骤内判断，未配置 SDK 或 build_client=false 时优雅跳过。
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: |
+            platforms;android-34
+            build-tools;34.0.0
+
+      # 客户端需要 wgpu-hal + openxrs-huawei 全部占位 crate
+      - name: 重建占位依赖 crate（含 openxrs）
+        shell: pwsh
+        run: python scripts/huawei/prepare_placeholder_crates.py --include-openxrs
+
+      # 下载私有 SDK Release（含 openxrs-huawei / loader / bridge.jar / prompt.aar）
+      - name: 下载私有 SDK
+        id: sdk
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.SDK_PAT }}
+          SDK_REPO: ${{ vars.SDK_REPO || github.repository }}
+          SDK_TAG: ${{ vars.SDK_TAG || 'huawei-sdk-private' }}
+          BUILD_CLIENT: ${{ github.event.inputs.build_client }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:BUILD_CLIENT -eq 'false') {
+            Write-Host "::warning::build_client=false，跳过华为魔改客户端构建"
+            "available=false" >> $env:GITHUB_OUTPUT
+            exit 0
+          }
+          if ([string]::IsNullOrWhiteSpace($env:GH_TOKEN)) {
+            Write-Host "::warning::未配置 secrets.SDK_PAT，跳过华为魔改客户端构建（见 .github/CI-SETUP.md）"
+            "available=false" >> $env:GITHUB_OUTPUT
+            exit 0
+          }
+          gh --version
+          $dl = Join-Path $env:RUNNER_TEMP 'sdk-download'
+          New-Item -ItemType Directory -Path $dl -Force | Out-Null
+          gh release download $env:SDK_TAG --repo $env:SDK_REPO --pattern 'huawei-sdk-private.zip' --dir $dl --clobber
+          $zip = Join-Path $dl 'huawei-sdk-private.zip'
+          if (-not (Test-Path -LiteralPath $zip -PathType Leaf)) { throw "私有 SDK 包下载失败：$zip" }
+          # 仓库根目录的父目录即 projectRoot（脚本里 $projectRoot = repoRoot\..）
+          $repo = (Get-Location).Path
+          $projectRoot = Split-Path -Parent $repo
+          $unpack = Join-Path $env:RUNNER_TEMP 'sdk-unpacked'
+          if (Test-Path -LiteralPath $unpack) { Remove-Item -LiteralPath $unpack -Recurse -Force }
+          Expand-Archive -LiteralPath $zip -DestinationPath $unpack -Force
+
+          # sdk\... -> projectRoot\sdk\...（prepare-huawei-openxr / build-android 期望的位置）
+          $sdkSrc = Join-Path $unpack 'sdk'
+          if (Test-Path -LiteralPath $sdkSrc -PathType Container) {
+            Copy-Item -LiteralPath $sdkSrc -Destination (Join-Path $projectRoot 'sdk') -Recurse -Force
+          }
+          # deps\openxrs-huawei -> repo\deps\openxrs-huawei（Cargo 路径依赖期望的位置，覆盖占位 crate）
+          $oxSrc = Join-Path $unpack 'deps\openxrs-huawei'
+          if (Test-Path -LiteralPath $oxSrc -PathType Container) {
+            $oxDst = Join-Path $repo 'deps\openxrs-huawei'
+            if (Test-Path -LiteralPath $oxDst) { Remove-Item -LiteralPath $oxDst -Recurse -Force }
+            Copy-Item -LiteralPath $oxSrc -Destination $oxDst -Recurse -Force
+            Write-Host "已恢复真实 openxrs-huawei fork（覆盖占位 crate）"
+          } else {
+            Write-Host "私有 SDK 包未含 openxrs-huawei，沿用占位 crate"
+          }
+          "available=true" >> $env:GITHUB_OUTPUT
+          Write-Host "私有 SDK 已就绪"
+
+      - name: 准备华为 OpenXR 依赖（loader.so）
+        if: steps.sdk.outputs.available == 'true'
+        shell: pwsh
+        run: .\scripts\huawei\prepare-huawei-openxr.ps1 -AndroidAbi armeabi-v7a
+
+      - name: 编译魔改原生库 + APK
+        id: apk
+        if: steps.sdk.outputs.available == 'true'
+        shell: pwsh
+        env:
+          ANDROID_HOME: ${{ env.ANDROID_HOME }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          rustup target add armv7-linux-androideabi
+          cargo xtask build-client --release
+
+          $repo = (Get-Location).Path
+          $projectRoot = Split-Path -Parent $repo
+          $androidSdk = $env:ANDROID_HOME
+          if (-not $androidSdk) { throw "ANDROID_HOME 未设置" }
+
+          $sourceApk = Join-Path $repo 'build\alvr_client_android\alvr_client_android.apk'
+          $nativeLib = Join-Path $repo 'target\armv7-linux-androideabi\release\libalvr_client_openxr.so'
+          $loader = Join-Path $repo 'deps\android_openxr\armeabi-v7a\libopenxr_loader_huawei.so'
+          $bridgeJar = Join-Path $projectRoot 'sdk\hvrsdk-openxr-3.5.0.79\sdkDemo\HVRSDK_XrDemo\libs\hvrbridge.jar'
+          $promptAar = Join-Path $projectRoot 'sdk\vrsdk-3.5.0.68\unityPlugin_0930NewPackage\Plugins\Android\hvrprompt.aar'
+          $keystore = Join-Path $repo 'build\alvr_client_android\debug.keystore'
+
+          foreach ($f in @($sourceApk,$nativeLib,$loader,$bridgeJar,$promptAar)) {
+            if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { throw "缺少构建输入：$f" }
+          }
+
+          .\scripts\huawei\package-huawei-activity.ps1 `
+            -NativeLibrary $nativeLib `
+            -LoaderLibrary $loader `
+            -BridgeJar $bridgeJar `
+            -PromptAar $promptAar `
+            -OutputApk $sourceApk `
+            -AndroidSdk $androidSdk `
+            -JavaHome $env:JAVA_HOME `
+            -Keystore $keystore `
+            -FreeDegree 6dof
+
+          # 产物放在仓库内的 artifacts（upload-artifact 只能引用 workspace 内路径）
+          $artifacts = Join-Path $repo 'artifacts'
+          New-Item -ItemType Directory -Path $artifacts -Force | Out-Null
+          $dest = Join-Path $artifacts 'HuaweiVRGlass-ALVR-Android-6dof.apk'
+          Copy-Item -LiteralPath $sourceApk -Destination $dest -Force
+          "apk=$dest" >> $env:GITHUB_OUTPUT
+          Write-Host "APK: $dest"
+          Get-FileHash -Algorithm SHA256 -LiteralPath $dest
+
+      - name: 上传客户端产物
+        if: steps.sdk.outputs.available == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: client-android-huawei
+          path: ${{ steps.apk.outputs.apk }}
+          if-no-files-found: error
+
+  # ── 发布：v* 标签时把全部产物上传到 Release ───────────────────────────────
+  release:
+    name: 上传到 Release
+    if: ${{ startsWith(github.ref, 'refs/tags/') || github.event.inputs.publish_release == 'true' }}
+    # 不依赖 verify：它只是信息性检查（continue-on-error），且客户端 job 在 SDK 缺失时会跳过
+    needs: [build-server-windows, build-client-android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: 列出待发布产物
+        run: find artifacts -type f -printf '%p  %k KB\n'
+
+      - name: 解析 tag / 仓库 / token
+        id: meta
+        shell: bash
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+          RELEASE_REPO: ${{ vars.RELEASE_REPO || github.repository }}
+        run: |
+          TAG="${INPUT_TAG:-$REF_NAME}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "repo=$RELEASE_REPO" >> "$GITHUB_OUTPUT"
+
+      - name: 发布 Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PAT || secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          REPO: ${{ steps.meta.outputs.repo }}
+          NAME: ${{ github.event.inputs.release_name || 'Huawei VR Glass ALVR' }}
+          PRERELEASE: ${{ github.event.inputs.prerelease }}
+        run: |
+          set -e
+          gh --version
+          if ! gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            PRE=""
+            if [ "$PRERELEASE" = "true" ]; then PRE="--prerelease"; fi
+            gh release create "$TAG" --repo "$REPO" --title "$NAME" --generate-notes $PRE
+          fi
+          # 上传所有产物（服务端 zip、客户端 apk）
+          while IFS= read -r -d '' f; do
+            echo "upload: $f"
+            gh release upload "$TAG" "$f" --repo "$REPO" --clobber
+          done < <(find artifacts -type f \( -name '*.zip' -o -name '*.apk' \) -print0)

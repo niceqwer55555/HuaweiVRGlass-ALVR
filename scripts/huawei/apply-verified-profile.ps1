@@ -41,6 +41,30 @@ $values = @(
         path = New-AlvrPath @('session_settings', 'video', 'preferred_codec', 'variant')
         value = 'H264'
     },
+    # Huawei runtime (HiSilicon AVC decoder) only reliably handles H.264. Keep 10-bit/HDR off so
+    # the PC never negotiates an HEVC/10-bit stream the headset cannot decode.
+    @{
+        path = New-AlvrPath @('session_settings', 'video', 'encoder_config', 'use_10bit')
+        value = $false
+    },
+    @{
+        path = New-AlvrPath @('session_settings', 'video', 'encoder_config', 'server_overrides_use_10bit')
+        value = $true
+    },
+    @{
+        path = New-AlvrPath @('session_settings', 'video', 'encoder_config', 'hdr', 'enable_hdr')
+        value = $false
+    },
+    @{
+        path = New-AlvrPath @('session_settings', 'video', 'encoder_config', 'hdr', 'server_overrides_enable_hdr')
+        value = $true
+    },
+    # Critical: clear the software-encoding override left behind by the old AMD/Steam Deck setup.
+    # If this stays true the driver skips NVENC entirely, which looks like "hardware encoding failed".
+    @{
+        path = New-AlvrPath @('session_settings', 'video', 'encoder_config', 'software', 'force_software_encoding')
+        value = $false
+    },
     @{
         path = New-AlvrPath @('session_settings', 'video', 'foveated_encoding', 'enabled')
         value = $false
