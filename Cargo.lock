@@ -328,6 +328,7 @@ version = "20.14.1"
 dependencies = [
  "dirs",
  "once_cell",
+ "serde_json",
 ]
 
 [[package]]
