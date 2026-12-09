@@ -80,7 +80,9 @@ jobs:
       # 关键：补齐被 .gitignore 排除的 wgpu-hal-huawei 占位 crate，
       # 否则根 Cargo.toml 的 [patch.crates-io] 会让所有 cargo 命令失败。
       - name: 重建占位依赖 crate
-        run: python3 scripts/huawei/prepare_placeholder_crates.py
+        # cargo 解析整个 workspace 需要所有 path 依赖存在（含 openxrs-huawei），
+        # 否则报 no matching package named `openxr`，故必须 --include-openxrs。
+        run: python3 scripts/huawei/prepare_placeholder_crates.py --include-openxrs
 
       # 信息性检查：华为魔改的图形依赖在 Linux 上可能不可编译，
       # 用 continue-on-error 避免阻断核心构建与发布。
@@ -113,7 +115,9 @@ jobs:
         shell: pwsh
         env:
           PYTHONIOENCODING: utf-8
-        run: python scripts/huawei/prepare_placeholder_crates.py
+        # 关键：服务端虽不编译客户端，但 cargo 解析 workspace 需要 openxrs-huawei
+        # 的 path 依赖存在，否则 prepare-deps 秒退报 no matching package `openxr`。
+        run: python scripts/huawei/prepare_placeholder_crates.py --include-openxrs
 
       # 对齐上游已验证写法：内部 choco 装 zip/unzip/llvm/cmake/pkgconfiglite
       # （vulkan-sdk 已从华为 fork 的依赖列表移除，避免提权安装大包失败）
