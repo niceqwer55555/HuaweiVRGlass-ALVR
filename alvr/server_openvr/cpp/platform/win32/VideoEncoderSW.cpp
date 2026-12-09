@@ -59,16 +59,27 @@ void VideoEncoderSW::Initialize() {
     av_dict_set(&opt, "preset", "ultrafast", 0);
     av_dict_set(&opt, "tune", "zerolatency", 0);
 
+    // FFmpeg 7.1+ 将 FF_PROFILE_H264_* 重命名为 AV_PROFILE_H264_*，8.x 已彻底移除旧名。
+    // 统一使用新名；若链接到旧版 FFmpeg 头文件则回退到旧名。
+#if defined(AV_PROFILE_H264_BASELINE)
+    #define ALVR_PROFILE_H264_BASELINE AV_PROFILE_H264_BASELINE
+    #define ALVR_PROFILE_H264_MAIN AV_PROFILE_H264_MAIN
+    #define ALVR_PROFILE_H264_HIGH AV_PROFILE_H264_HIGH
+#else
+    #define ALVR_PROFILE_H264_BASELINE FF_PROFILE_H264_BASELINE
+    #define ALVR_PROFILE_H264_MAIN FF_PROFILE_H264_MAIN
+    #define ALVR_PROFILE_H264_HIGH FF_PROFILE_H264_HIGH
+#endif
     switch (settings.m_h264Profile) {
     case ALVR_H264_PROFILE_BASELINE:
-        m_codecContext->profile = FF_PROFILE_H264_BASELINE;
+        m_codecContext->profile = ALVR_PROFILE_H264_BASELINE;
         break;
     case ALVR_H264_PROFILE_MAIN:
-        m_codecContext->profile = FF_PROFILE_H264_MAIN;
+        m_codecContext->profile = ALVR_PROFILE_H264_MAIN;
         break;
     default:
     case ALVR_H264_PROFILE_HIGH:
-        m_codecContext->profile = FF_PROFILE_H264_HIGH;
+        m_codecContext->profile = ALVR_PROFILE_H264_HIGH;
         break;
     }
     switch (settings.m_entropyCoding) {
