@@ -149,8 +149,11 @@ jobs:
           cargo xtask build-streamer --platform windows --ci --gpl *>&1 | Tee-Object -FilePath $log
           $code = $LASTEXITCODE
           if ($code -ne 0) {
-            $lines = if (Test-Path $log) { Get-Content -LiteralPath $log -Tail 40 } else { @('(无日志)') }
-            $msg = ($lines -join ' ') -replace '%','%25' -replace "`r",' ' -replace "`n",' '
+            $all = if (Test-Path $log) { Get-Content -LiteralPath $log } else { @('(无日志)') }
+            # 优先精确抓取编译错误行（cl.exe 的 error C#### / fatal error / LNK）
+            $errs = $all | Select-String -Pattern 'error C\d+|fatal error|error LNK|unresolved external|error:|cl.exe.*exit code' | ForEach-Object { $_.Line }
+            if (-not $errs) { $errs = $all | Select-Object -Last 40 }
+            $msg = (($errs | Select-Object -First 30) -join ' ') -replace '%','%25' -replace "`r",' ' -replace "`n",' '
             if ($msg.Length -gt 40000) { $msg = $msg.Substring($msg.Length - 40000) }
             Write-Host "::error title=build-streamer failed::$msg"
           }
