@@ -140,7 +140,21 @@ jobs:
       # --gpl: 编入 FFmpeg/x264 CPU 软编码后端（VideoEncoderSW），随包 avcodec-*.dll
       # --ci:  CI 打包配置
       - name: 编译服务端
-        run: cargo xtask build-streamer --platform windows --ci --gpl
+        shell: pwsh
+        env:
+          PYTHONIOENCODING: utf-8
+          RUST_BACKTRACE: 1
+        run: |
+          $log = "$env:RUNNER_TEMP\build-streamer.log"
+          cargo xtask build-streamer --platform windows --ci --gpl *>&1 | Tee-Object -FilePath $log
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+            $lines = if (Test-Path $log) { Get-Content -LiteralPath $log -Tail 40 } else { @('(无日志)') }
+            $msg = ($lines -join ' ') -replace '%','%25' -replace "`r",' ' -replace "`n",' '
+            if ($msg.Length -gt 40000) { $msg = $msg.Substring($msg.Length - 40000) }
+            Write-Host "::error title=build-streamer failed::$msg"
+          }
+          exit $code
 
       - name: 暂存产物 + 注入华为专版脚本
         id: stage
