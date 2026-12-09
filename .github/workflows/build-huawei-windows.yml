@@ -150,10 +150,13 @@ jobs:
           $code = $LASTEXITCODE
           if ($code -ne 0) {
             $all = if (Test-Path $log) { Get-Content -LiteralPath $log } else { @('(无日志)') }
-            # 优先精确抓取编译错误行（cl.exe 的 error C#### / fatal error / LNK）
-            $errs = $all | Select-String -Pattern 'error C\d+|fatal error|error LNK|unresolved external|error:|cl.exe.*exit code' | ForEach-Object { $_.Line }
-            if (-not $errs) { $errs = $all | Select-Object -Last 40 }
-            $msg = (($errs | Select-Object -First 30) -join ' ') -replace '%','%25' -replace "`r",' ' -replace "`n",' '
+            # 抓取所有真正的错误/异常行
+            $errs = $all | Select-String -Pattern 'error C\d+|fatal error|error LNK|unresolved external|^error|error\[|panicked|unwrap|Caused by|could not compile|No such file|not found|failed to|ToolExecError|build failed' | ForEach-Object { $_.Line }
+            # 去重后取末尾 40 行错误 + 日志最后 40 行（覆盖非标准错误）
+            $errs = @($errs | Select-Object -Unique | Select-Object -Last 40)
+            $tail = @($all | Select-Object -Last 40)
+            $combined = @($errs) + @('---TAIL---') + $tail
+            $msg = ($combined -join ' ') -replace '%','%25' -replace "`r",' ' -replace "`n",' '
             if ($msg.Length -gt 40000) { $msg = $msg.Substring($msg.Length - 40000) }
             Write-Host "::error title=build-streamer failed::$msg"
           }
