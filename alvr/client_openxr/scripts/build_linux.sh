@@ -89,8 +89,13 @@ javac -encoding UTF-8 -source 8 -target 8 \
   -cp "$PLATFORM/android.jar:$WORK/libs/*:$WORK/classes" -d "$WORK/classes" "${JAVA_SRC[@]}"
 
 # d8
+# 关键：必须把 hvrbridge.jar 作为 D8 输入，否则 LibUpdateClient / HvrProcessHolder /
+# HVRPlugin / Automation AIDL 等 17 个华为桥接类只留在 javac classpath、不会进入 dex，
+# 运行时 NoClassDefFoundError 会导致点图标即闪退。原版 package-huawei-activity.ps1
+# 同样把 BridgeJar 直接传给 d8。
 mapfile -t CLASSES < <(find "$WORK/classes" -name '*.class')
-"$D8" --lib "$PLATFORM/android.jar" --min-api 26 --output "$WORK/dex" "${CLASSES[@]}"
+"$D8" --lib "$PLATFORM/android.jar" --min-api 26 --output "$WORK/dex" \
+  "${CLASSES[@]}" "$WORK/libs/hvrbridge.jar"
 cp "$WORK/dex/classes.dex" "$WORK/classes.dex"
 
 # 原生库
