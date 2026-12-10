@@ -2,6 +2,8 @@ mod about;
 mod appearance;
 mod debug;
 mod devices;
+#[cfg(not(target_arch = "wasm32"))]
+mod game_library;
 mod logs;
 mod new_version_popup;
 mod notifications;
@@ -11,14 +13,14 @@ mod setup_wizard;
 mod statistics;
 
 #[cfg(not(target_arch = "wasm32"))]
-mod game_library;
-#[cfg(not(target_arch = "wasm32"))]
 mod installation;
 
 pub use about::*;
 pub use appearance::*;
 pub use debug::*;
 pub use devices::*;
+#[cfg(not(target_arch = "wasm32"))]
+pub use game_library::*;
 pub use logs::*;
 pub use new_version_popup::*;
 pub use notifications::*;
@@ -27,7 +29,5 @@ pub use settings_controls::*;
 pub use setup_wizard::*;
 pub use statistics::*;
 
-#[cfg(not(target_arch = "wasm32"))]
-pub use game_library::*;
 #[cfg(not(target_arch = "wasm32"))]
 pub use installation::*;

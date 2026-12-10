@@ -9,6 +9,7 @@ use eframe::{
     emath::{Align, Align2},
     epaint::Color32,
 };
+
 struct EditPopupState {
     new_devices: bool,
     hostname: String,
@@ -83,6 +84,19 @@ impl DevicesTab {
         }
 
         ui.vertical_centered_justified(|ui| {
+            if let Some(clients) = &mut self.trusted_devices {
+                let wired_client = clients
+                    .iter()
+                    .find(|(hostname, _)| hostname == WIRED_CLIENT_HOSTNAME);
+                if let Some(request) =
+                    wired_client_section(ui, wired_client, self.adb_download_progress)
+                {
+                    requests.push(request);
+                }
+            }
+
+            ui.add_space(10.0);
+
             if let Some(clients) = &self.new_devices {
                 if let Some(request) = new_clients_section(ui, clients) {
                     requests.push(request);
@@ -168,6 +182,66 @@ impl DevicesTab {
 
         requests
     }
+}
+
+fn wired_client_section(
+    ui: &mut Ui,
+    maybe_client: Option<&(String, ClientConnectionConfig)>,
+    adb_download_progress: Option<f32>,
+) -> Option<ServerRequest> {
+    let mut request = None;
+
+    theme::card_frame(ui.ctx())
+        .fill(theme::palette(ui.ctx()).surface)
+        .inner_margin(egui::vec2(15.0, 12.0))
+        .show(ui, |ui| {
+            Grid::new("wired-client")
+                .num_columns(2)
+                .spacing(egui::vec2(8.0, 8.0))
+                .show(ui, |ui| {
+                    ui.heading("有线连接");
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let mut wired = maybe_client.is_some();
+                        if alvr_gui_common::switch(ui, &mut wired).changed() {
+                            if wired {
+                                request = Some(ServerRequest::UpdateClientList {
+                                    hostname: WIRED_CLIENT_HOSTNAME.to_owned(),
+                                    action: ClientListAction::AddIfMissing {
+                                        trusted: true,
+                                        manual_ips: Vec::new(),
+                                    },
+                                });
+                            } else {
+                                request = Some(ServerRequest::UpdateClientList {
+                                    hostname: WIRED_CLIENT_HOSTNAME.to_owned(),
+                                    action: ClientListAction::RemoveEntry,
+                                });
+                            }
+                        }
+                    });
+                    ui.end_row();
+
+                    if let Some(progress) = adb_download_progress.filter(|p| *p < 1.0) {
+                        ui.horizontal(|ui| {
+                            ui.label("ADB 下载进度");
+                        });
+                        ui.horizontal(|ui| {
+                            ui.add(ProgressBar::new(progress).animate(true).show_percentage());
+                        });
+                        ui.end_row();
+                    } else if let Some((_, data)) = maybe_client {
+                        ui.horizontal(|ui| {
+                            ui.label(&data.display_name);
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            connection_label(ui, &data.connection_state);
+                        });
+                        ui.end_row();
+                    }
+                });
+        });
+
+    request
 }
 
 fn new_clients_section(

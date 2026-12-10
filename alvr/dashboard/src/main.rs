@@ -57,8 +57,8 @@ fn main() {
 
     data_sources::clean_session();
 
-    // The SteamVR path is stored next to the executable so it is available even
-    // before the dashboard UI (and its settings storage) is initialised.
+    // Load the SteamVR path persisted next to the executable before any launch
+    // entry point (including the game-library tab) needs it.
     steamvr_launcher::load_persisted_steamvr_path();
 
     if data_sources::get_read_only_local_session()

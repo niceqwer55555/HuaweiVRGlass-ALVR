@@ -156,25 +156,10 @@ pub struct Dashboard {
     new_version_popup: Option<components::NewVersionPopup>,
     setup_wizard_open: bool,
     session: Option<SessionConfig>,
-    /// Periodic auto-switch: remember last glasses-on-PC state so the dashboard
-    /// can re-run driver install/switch when the USB/wireless link changes,
-    /// even without the external watcher process running.
-    #[cfg(not(target_arch = "wasm32"))]
-    last_glasses_on_pc: Option<bool>,
-    #[cfg(not(target_arch = "wasm32"))]
-    last_driver_check: Option<std::time::Instant>,
 }
 
 impl Dashboard {
     pub fn new(creation_context: &eframe::CreationContext<'_>, data_sources: DataSources) -> Self {
-        // Auto-install / auto-switch the OpenVR drivers as soon as the
-        // dashboard starts. This makes "just open the dashboard" install the
-        // driver matching the current USB/wireless connection. The server_io
-        // helpers ignore temp package paths, so launching from a build dir is
-        // harmless. Cheap and idempotent.
-        #[cfg(not(target_arch = "wasm32"))]
-        crate::steamvr_launcher::ensure_drivers_installed();
-
         let dashboard_theme = creation_context
             .storage
             .and_then(|storage| storage.get_string(THEME_STORAGE_KEY))
@@ -198,8 +183,6 @@ impl Dashboard {
         crate::localization::install_chinese_font(&creation_context.egui_ctx);
         let title_bar_logo = icons::load_alvr_logo(&creation_context.egui_ctx);
 
-        data_sources.request(ServerRequest::GetSession);
-
         #[cfg(not(target_arch = "wasm32"))]
         let (steamvr_path, steam_root) = {
             let mut steamvr_path = creation_context
@@ -210,19 +193,17 @@ impl Dashboard {
                 .storage
                 .and_then(|storage| storage.get_string(STEAM_ROOT_STORAGE_KEY))
                 .unwrap_or_default();
-
-            // The sidecar file written by main() is the authoritative store.
-            // Only overwrite it when the UI storage actually has a value;
-            // otherwise an empty storage would wipe the persisted path and the
-            // user would have to set the SteamVR path on every launch.
+            // Fall back to the sidecar path loaded at startup, then to auto detection.
             if steamvr_path.trim().is_empty() {
                 steamvr_path = crate::steamvr_launcher::manual_steamvr_path();
-            } else {
-                crate::steamvr_launcher::set_manual_steamvr_path(steamvr_path.clone());
             }
-
+            if steamvr_path.trim().is_empty() {
+                steamvr_path = "D:\\Program Files\\Steam\\steamapps\\common\\SteamVR".into();
+            }
             (steamvr_path, steam_root)
         };
+
+        data_sources.request(ServerRequest::GetSession);
 
         Self {
             data_sources,
@@ -247,10 +228,6 @@ impl Dashboard {
             setup_wizard_open: false,
             session: None,
             new_version_popup: None,
-            #[cfg(not(target_arch = "wasm32"))]
-            last_glasses_on_pc: None,
-            #[cfg(not(target_arch = "wasm32"))]
-            last_driver_check: None,
         }
     }
 
@@ -302,20 +279,6 @@ impl Dashboard {
 impl eframe::App for Dashboard {
     fn update(&mut self, context: &egui::Context, _: &mut eframe::Frame) {
         let mut requests = vec![];
-
-        // Periodic USB/wireless auto-switch (independent of the external
-        // watcher process). Check at most once every 3 seconds.
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let due = self
-                .last_driver_check
-                .map(|t| t.elapsed() >= std::time::Duration::from_secs(3))
-                .unwrap_or(true);
-            if due {
-                crate::steamvr_launcher::auto_switch_if_needed(&mut self.last_glasses_on_pc);
-                self.last_driver_check = Some(std::time::Instant::now());
-            }
-        }
 
         let resolved_dark_mode = self.theme.resolved_is_dark(context);
         if resolved_dark_mode != self.applied_dark_mode {
