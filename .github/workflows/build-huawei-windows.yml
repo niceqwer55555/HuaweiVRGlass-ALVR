@@ -207,8 +207,8 @@ jobs:
           Copy-Item -LiteralPath (Join-Path $scripts 'apply-verified-profile.ps1') -Destination (Join-Path $stage '应用华为已验收配置.ps1') -Force
           Copy-Item -LiteralPath (Join-Path $scripts 'fix-rtx2070s-kirin9000.ps1') -Destination (Join-Path $stage '修复RTX2070S与麒麟9000.ps1') -Force
           Copy-Item -LiteralPath (Join-Path $scripts 'apply-software-encoding.ps1') -Destination (Join-Path $stage '应用软件编码.ps1') -Force -ErrorAction SilentlyContinue
+          # 只保留 adb/ALVR 串流模式的驱动注册脚本；usb 直连/投屏模式脚本不再随包分发
           Copy-Item -LiteralPath (Join-Path $scripts 'auto-install-driver.ps1') -Destination $stage -Force -ErrorAction SilentlyContinue
-          Copy-Item -LiteralPath (Join-Path $scripts 'auto-vr-mode.ps1') -Destination $stage -Force -ErrorAction SilentlyContinue
 
           $artifacts = Join-Path $repo 'artifacts'
           New-Item -ItemType Directory -Path $artifacts -Force | Out-Null

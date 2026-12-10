@@ -13,16 +13,21 @@ steamvr.vrsettings. Third-party drivers (driver4VR etc.) are never touched.
 Run as normal user (no admin needed). Run again after plugging/unplugging the
 glasses, or launch it from the dashboard / a shortcut.
 
+This build is ALVR-wired (adb) only: the default mode is 'adb' so the bundled
+script never switches to the official Huawei USB driver. The 'usb' mode is kept
+only as an explicit opt-in for advanced users and is not used by default.
+
 Usage:
-  .\auto-install-driver.ps1                 # detect + switch automatically
-  .\auto-install-driver.ps1 -Mode usb       # force official driver
+  .\auto-install-driver.ps1                 # default: ALVR (adb) driver
   .\auto-install-driver.ps1 -Mode adb       # force ALVR driver
+  .\auto-install-driver.ps1 -Mode auto      # detect + switch (may pick usb)
+  .\auto-install-driver.ps1 -Mode usb       # force official driver (opt-in)
   .\auto-install-driver.ps1 -Status         # report only, change nothing
 #>
 [CmdletBinding()]
 param(
     [ValidateSet('auto', 'usb', 'adb')]
-    [string]$Mode = 'auto',
+    [string]$Mode = 'adb',
     [switch]$Status
 )
 
