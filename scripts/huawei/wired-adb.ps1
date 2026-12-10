@@ -54,9 +54,11 @@ function Note([string]$t) { Write-Host "$t" -ForegroundColor White }
 
 function Resolve-Adb {
     $candidates = @(
+        (Join-Path $Deploy 'platform-tools\adb.exe'),
+        (Join-Path $PSScriptRoot '..\..\platform-tools\adb.exe'),
         (Join-Path $Deploy 'bin\platform-tools\adb.exe'),
         (Join-Path $PSScriptRoot '..\..\bin\platform-tools\adb.exe'),
-        (Join-Path $PSScriptRoot '..\..\build\end\server\bin\platform-tools\adb.exe')
+        (Join-Path $PSScriptRoot '..\..\build\end\server\platform-tools\adb.exe')
     )
     foreach ($c in $candidates) {
         if (Test-Path -LiteralPath $c -PathType Leaf) { return (Resolve-Path -LiteralPath $c).Path }

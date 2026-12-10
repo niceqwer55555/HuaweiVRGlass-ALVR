@@ -210,6 +210,37 @@ jobs:
           # 只保留 adb/ALVR 串流模式的驱动注册脚本；usb 直连/投屏模式脚本不再随包分发
           Copy-Item -LiteralPath (Join-Path $scripts 'auto-install-driver.ps1') -Destination $stage -Force -ErrorAction SilentlyContinue
 
+          # 内置离线依赖：把仓库 Tool/ 下的资源直接放进发布包，运行时不再联网下载
+          $toolDir = Join-Path $repo 'Tool'
+          $adbZip = Join-Path $toolDir 'platform-tools.7z'
+          # Dashboard 用 filesystem_layout_from_dashboard_exe(current_exe)，Windows 上
+          # root = Dashboard.exe 所在目录（发布包顶层），故 local_adb_exe() =
+          # <顶层>/platform-tools/adb.exe。必须解压到 $stage 顶层。
+          if (Test-Path -LiteralPath $adbZip) {
+            $sevenZip = 'C:\Program Files\7-Zip\7z.exe'
+            if (Test-Path -LiteralPath $sevenZip) {
+              & $sevenZip x $adbZip "-o$stage" -y | Out-Null
+            } else {
+              tar -xf $adbZip -C $stage 2>$null
+            }
+            if (Test-Path -LiteralPath (Join-Path $stage 'platform-tools\adb.exe')) {
+              Write-Host '已内置 ADB: platform-tools/adb.exe (顶层)'
+            } else {
+              throw '内置 ADB 失败：platform-tools/adb.exe 不存在'
+            }
+          } else {
+            Write-Warning "未找到 $adbZip，ADB 将保持运行时下载行为"
+          }
+
+          # 内置虚拟声卡安装包（setup 向导原本指向网络下载）
+          $vacZip = Join-Path $toolDir 'vac470lite.zip'
+          if (Test-Path -LiteralPath $vacZip) {
+            $toolStage = Join-Path $stage 'Tool'
+            New-Item -ItemType Directory -Path $toolStage -Force | Out-Null
+            Copy-Item -LiteralPath $vacZip -Destination $toolStage -Force
+            Write-Host '已内置 VAC: Tool/vac470lite.zip'
+          }
+
           $artifacts = Join-Path $repo 'artifacts'
           New-Item -ItemType Directory -Path $artifacts -Force | Out-Null
           $zipOut = Join-Path $artifacts 'HuaweiVRGlass-ALVR-Windows.zip'

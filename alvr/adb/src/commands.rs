@@ -329,21 +329,23 @@ pub fn list_installed_packages(adb_path: &str, device_serial: &str) -> Result<Ha
 ////////
 // Paths
 
-/// Returns the path of a local (i.e. installed by ALVR) or OS version of `adb` if found, `None` otherwise.
+/// Returns the path of a bundled (offline) `adb`, falling back to an OS version
+/// only when no bundled copy exists. Bundled adb is preferred so the wired link
+/// works fully offline and cannot be hijacked by a different adb on PATH.
 pub fn get_adb_path(layout: &afs::Layout) -> Option<String> {
+    // 1) Bundled copy shipped inside the release (bin/platform-tools/adb.exe).
+    //    Prefer this for offline use and version consistency.
+    let bundled = layout.local_adb_exe();
+    if bundled.try_exists().unwrap_or(false) {
+        return Some(bundled.to_string_lossy().to_string());
+    }
+
+    // 2) Fall back to an adb available on PATH.
     let exe_name = afs::exec_fname("adb").to_owned();
-    let adb_path = get_command(&exe_name, &[])
+    get_command(&exe_name, &[])
         .output()
         .is_ok()
-        .then_some(exe_name);
-
-    adb_path.or_else(|| {
-        let path = layout.local_adb_exe();
-
-        path.try_exists()
-            .unwrap_or(false)
-            .then(|| path.to_string_lossy().to_string())
-    })
+        .then_some(exe_name)
 }
 
 //////////////////
