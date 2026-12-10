@@ -51,3 +51,8 @@
 - **软编码**：`VideoEncoderSW.cpp` 用 `#ifdef AV_PROFILE_H264_*` 兼容 FFmpeg 7.1/8.1（原版裸 FF_PROFILE_H264_* 在8.1编译失败）；xtask/dependencies.rs 用 ffmpeg-n8.1；配置脚本 apply-software-encoding.ps1 / build-streamer-gpl.ps1 / build-driver-gpl.ps1；CI 已带 `cargo xtask build-streamer --gpl`。
 - **必须保留的 fork 构建基础设施**（回退 alvr/ 时不能一起退回原版）：`alvr/xtask/*`、`alvr/filesystem/*`(ALVR_TARGET_DIR)、`alvr/client_openxr/*`(安卓D8修复)、launcher/dashboard 的 build.rs(rc.exe路径)、scripts/*、.github/workflows/build-huawei-windows.yml、sdk/、deps/、openvr/。
 - CI tag `huawei-vr-glass-v20261210-184211`；dashboard `cargo check -p alvr_dashboard` 通过；全 workspace check 因 Linux libspa-sys 系统依赖失败（环境问题，非代码）。
+
+## 2026-12-10 安卓编译失败修复（commit 085fd72）
+- 上一条回退的教训：把整个 alvr/ 退回原版时，只保留了 client_openxr，却**误把客户端依赖链上的共享 crate 也退回原版** → 安卓 job 5 处编译错误（E0432/E0425/E0061/E0609）：`alvr_session::ThreeDofConfig` 缺失、`HUAWEI_3DOF_CONTROLLER_PROFILE_PATH` 缺失、`HeadsetConfig.three_dof` 缺失、`HuaweiFramebufferRenderer::new`/`HuaweiStreamRenderer::new` 应为 4 参数（多了 swapchain_textures/eye_textures）。
+- 修复：恢复这 9 个文件为 fork 版 → `session/{lib,settings}.rs`、`graphics/{huawei,lib}.rs`、`common/inputs.rs`、`client_core/statistics.rs`、`system_info/lib.rs`、`adb/{commands,lib}.rs`。**关键原则：client_openxr 依赖的共享 crate（session/graphics/common/client_core/system_info/adb）必须是 fork 版，不能跟服务端一起退回原版。**
+- 诊断技巧：安卓 job 设了 continue-on-error，整体 CI success 但 Release 无 APK；需用 `actions/runs/{id}/jobs` 查各 job conclusion，用 `actions/jobs/{jobid}/logs` 下载完整日志（check-run annotation 只有 exit code）。
