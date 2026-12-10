@@ -43,3 +43,11 @@
 - `game_library.rs`：本地游戏列表存 exe 同目录 `game_library.json`，启动前确保 SteamVR 运行（4s 延迟拉游戏）
 - `steam_library.rs`：写 Steam 非 VR 快捷方式（shortcuts.vdf 二进制 VDF 读写，保未知字段，appid=CRC32 高位置 1）
 - 独立运行关键：`%LOCALAPPDATA%\openvr\openvrpaths.vrpath` 缺失时 ALVR 驱动注册静默失败；已实现 `server_io::ensure_openvr_paths_file(runtime_root)` 与 vrmanifest 注册（见 2026-10-31 日志）
+
+## 2026-12-10 回退到 LHT02 原版基线 + 游戏库/软编码（commit 79201ca）
+- 用户要求：代码恢复 https://github.com/LHT02/HuaweiVRGlass-ALVR 原版基线，只新增游戏库和软编码。已执行（216+/3124-）。
+- **基线=alvr 服务端/Dashboard 用 LHT02 原版**；投屏(wired_display/display/DesktopCapture)、usb 驱动切换(steamvr_launcher 的 ensure_drivers_installed/apply_auto_driver_selection)随回退删除。
+- **游戏库迁移**：`game_library.rs`/`steam_library.rs`/`components/game_library.rs` 三文件 + dashboard/mod.rs 打补丁(Tab::GameLibrary/字段/new读路径/render/save) + main.rs mod声明/load_persisted_steamvr_path + components/mod.rs。依赖的 `steamvr_launcher` 重写为精简版（路径管理+resolve_*+ensure_standalone_openvr_paths+selected_connection_mode恒返回"adb"，剔除usb/驱动切换/adb）；`server_io/openvrpaths.rs` 保留 ensure_openvr_paths_file/set_app_manifest_registered（lib.rs 用原版，不含 display）。
+- **软编码**：`VideoEncoderSW.cpp` 用 `#ifdef AV_PROFILE_H264_*` 兼容 FFmpeg 7.1/8.1（原版裸 FF_PROFILE_H264_* 在8.1编译失败）；xtask/dependencies.rs 用 ffmpeg-n8.1；配置脚本 apply-software-encoding.ps1 / build-streamer-gpl.ps1 / build-driver-gpl.ps1；CI 已带 `cargo xtask build-streamer --gpl`。
+- **必须保留的 fork 构建基础设施**（回退 alvr/ 时不能一起退回原版）：`alvr/xtask/*`、`alvr/filesystem/*`(ALVR_TARGET_DIR)、`alvr/client_openxr/*`(安卓D8修复)、launcher/dashboard 的 build.rs(rc.exe路径)、scripts/*、.github/workflows/build-huawei-windows.yml、sdk/、deps/、openvr/。
+- CI tag `huawei-vr-glass-v20261210-184211`；dashboard `cargo check -p alvr_dashboard` 通过；全 workspace check 因 Linux libspa-sys 系统依赖失败（环境问题，非代码）。
