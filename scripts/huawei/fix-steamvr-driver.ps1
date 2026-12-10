@@ -7,13 +7,51 @@
 # Both files are backed up next to the originals first. Refuses to run while SteamVR is up.
 # Revert: powershell -ExecutionPolicy Bypass -File <this file> -Revert
 param(
-    [switch]$Revert
+    [switch]$Revert,
+    [string]$SteamSettings = ''
 )
 
 $ErrorActionPreference = 'Stop'
 
-$vrsettings = 'D:\Program Files\Steam\config\steamvr.vrsettings'
 $vrpathFile = Join-Path $env:LOCALAPPDATA 'openvr\openvrpaths.vrpath'
+
+# Resolve SteamVR's config without assuming a fixed drive/path.
+# This used to be hardcoded to D:\Program Files\Steam, which silently failed
+# on any other install location and left the broken driver config untouched.
+function Resolve-SteamVrSettings {
+    param([string]$Override)
+    if ($Override -and (Test-Path -LiteralPath $Override -PathType Leaf)) { return $Override }
+    if (Test-Path -LiteralPath $vrpathFile -PathType Leaf) {
+        try {
+            $vp = Get-Content -LiteralPath $vrpathFile -Raw | ConvertFrom-Json
+            foreach ($c in @($vp.config)) {
+                if (-not $c) { continue }
+                $candidate = Join-Path $c 'steamvr.vrsettings'
+                if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+            }
+            foreach ($r in @($vp.runtime)) {
+                if (-not $r) { continue }
+                $candidate = Join-Path (Split-Path -Parent $r) 'config\steamvr.vrsettings'
+                if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+            }
+        } catch {}
+    }
+    foreach ($base in @($env:ProgramFiles, ${env:ProgramFiles(x86)}, "$env:LOCALAPPDATA\Programs", 'D:\Program Files', 'C:\Program Files')) {
+        if (-not $base) { continue }
+        foreach ($rel in @('Steam\config\steamvr.vrsettings', 'Steam\steamapps\common\SteamVR\config\steamvr.vrsettings')) {
+            $candidate = Join-Path $base $rel
+            if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+        }
+    }
+    return $null
+}
+
+$vrsettings = Resolve-SteamVrSettings -Override $SteamSettings
+if (-not $vrsettings) {
+    Write-Host 'steamvr.vrsettings not found. Start SteamVR once, or pass -SteamSettings <full path>.' -ForegroundColor Red
+    exit 1
+}
+Write-Host "steamvr.vrsettings: $vrsettings"
 
 $procs = Get-Process -Name vrmonitor, vrserver, vrdashboard, vrwebhelper, vrcompositor -ErrorAction SilentlyContinue
 if ($procs) {

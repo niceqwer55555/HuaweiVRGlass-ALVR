@@ -27,7 +27,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Deploy = 'D:\HuaweiVRGlass_ALVR_Windows_v0.5.0',
+    [string]$Deploy = (Join-Path $PSScriptRoot '..\..'),
     [string]$Session = '',
     [switch]$Restore,
     [switch]$Watch,
