@@ -4,6 +4,7 @@ mod graphics;
 #[cfg(target_os = "android")]
 mod huawei_activity;
 mod huawei_input;
+mod huawei_session;
 #[cfg(target_os = "android")]
 mod huawei_runtime;
 mod interaction;
