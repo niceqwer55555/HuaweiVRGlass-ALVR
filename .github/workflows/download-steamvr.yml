@@ -1,0 +1,146 @@
+name: Download & Package SteamVR (multi-arch)
+
+# =============================================================================
+# SteamVR 多架构离线包：下载 -> 1GB 分卷压缩 -> 发布到 Release
+#
+# 背景：SteamVR (appid 250820) 是免费软件，可用 steamcmd 匿名账号下载。
+#       下载不同平台/架构通过 @sSteamCmdForcePlatformType / Bitness 切换。
+#       在 GitHub runner 上跑，因为 runner 能直连 Steam 服务器且自带 GITHUB_TOKEN。
+#
+# 触发：
+#   - 手动 workflow_dispatch（tag / 架构 / 分卷大小均可填）
+#   - push steamvr-* 标签
+#
+# 产物：Release <tag> 上的 SteamVR-multiarch.7z.001/.002/... （每卷默认 1GB）
+# 安全：仅用内置 secrets.GITHUB_TOKEN，无 PAT 明文。
+# =============================================================================
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "发布到的 Release tag（不存在会自动创建）"
+        required: true
+        default: "1.0"
+      arches:
+        description: "要下载的架构，逗号分隔：windows64,windows32,linux64,macos64"
+        required: false
+        default: "windows64,windows32,linux64,macos64"
+      volume_size:
+        description: "分卷大小（7z 语法，如 1g / 500m）"
+        required: false
+        default: "1g"
+  push:
+    tags:
+      - "steamvr-*"
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    name: 下载 SteamVR 多架构并分卷发布
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 下载并初始化 steamcmd
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Invoke-WebRequest -Uri "https://steamcdn-a.akamaihd.net/client/installer/steamcmd.zip" -OutFile steamcmd.zip
+          Expand-Archive steamcmd.zip -DestinationPath steamcmd -Force
+          # 首次运行会自我更新到最新版
+          & .\steamcmd\steamcmd.exe +quit
+
+      - name: 逐架构下载 SteamVR
+        shell: pwsh
+        env:
+          ARCHES: ${{ inputs.arches || 'windows64,windows32,linux64,macos64' }}
+        run: |
+          $map = @{
+            'windows64' = @{ platform='windows'; bits='64' }
+            'windows32' = @{ platform='windows'; bits='32' }
+            'linux64'   = @{ platform='linux';   bits='64' }
+            'macos64'   = @{ platform='macos';   bits='64' }
+          }
+          $outRoot = Join-Path $pwd 'SteamVR'
+          New-Item -ItemType Directory -Force -Path $outRoot | Out-Null
+          $failed = @()
+
+          foreach ($a in ($env:ARCHES -split ',')) {
+            $a = $a.Trim()
+            if (-not $map.ContainsKey($a)) { Write-Host "跳过未知架构: $a"; continue }
+            $plat = $map[$a].platform
+            $bits = $map[$a].bits
+            $dest = Join-Path $outRoot $a
+            Write-Host "===== 下载 $a (platform=$plat bits=$bits) -> $dest ====="
+            try {
+              & .\steamcmd\steamcmd.exe `
+                "+@sSteamCmdForcePlatformType" $plat `
+                "+@sSteamCmdForcePlatformBitness" $bits `
+                "+login" "anonymous" `
+                "+force_install_dir" $dest `
+                "+app_update" "250820" "validate" `
+                "+quit"
+              if ($LASTEXITCODE -ne 0) { throw "steamcmd 退出码 $LASTEXITCODE" }
+              $n = (Get-ChildItem -Recurse -File $dest -ErrorAction SilentlyContinue | Measure-Object).Count
+              if ($n -eq 0) { throw "目标目录为空，怀疑匿名下载失败（No subscription / 平台不支持）" }
+              Write-Host "OK $a，文件数 $n"
+            } catch {
+              Write-Host "失败 $a : $_"
+              $failed += $a
+            }
+          }
+
+          @(
+            "SteamVR 多架构离线包",
+            "来源：Steam appid 250820 (免费软件)，steamcmd 匿名下载",
+            "架构目录对应：windows64=Windows x64, windows32=Windows x86, linux64=Linux x64, macos64=macOS x64",
+            "下载失败架构: $($failed -join ',')",
+            "生成时间: $(Get-Date -Format o)"
+          ) | Set-Content -Path (Join-Path $outRoot 'README.txt') -Encoding UTF8
+
+          if ($failed.Count -gt 0) { Write-Host "::warning::以下架构下载失败: $($failed -join ',')" }
+          Get-ChildItem -Recurse -File $outRoot | Measure-Object -Property Length -Sum |
+            ForEach-Object { Write-Host ("总计 {0} 个文件, {1:N2} GiB" -f $_.Count, ($_.Sum / 1GB)) }
+
+      - name: 7z 分卷压缩
+        shell: pwsh
+        env:
+          VOL: ${{ inputs.volume_size || '1g' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sevenz = 'C:\Program Files\7-Zip\7z.exe'
+          if (-not (Test-Path $sevenz)) { $sevenz = '7z' }
+          Write-Host "使用 7z: $sevenz, 分卷: -v$env:VOL"
+          & $sevenz a -t7z "-v$env:VOL" -mx=5 "SteamVR-multiarch.7z" ".\SteamVR"
+          if ($LASTEXITCODE -ne 0) { throw "7z 压缩失败，退出码 $LASTEXITCODE" }
+          Get-ChildItem "SteamVR-multiarch.7z*" | Select-Object Name, @{n='MiB';e={[math]::Round($_.Length/1MB,1)}}
+
+      - name: 发布分卷到 Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || '1.0' }}
+          REPO: ${{ github.repository }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          gh --version
+          # 若重跑，先删旧 Release（含 tag），避免 upload 冲突
+          gh release view $env:TAG --repo $env:REPO 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "删除旧 Release $env:TAG"
+            gh release delete $env:TAG --repo $env:REPO --yes --cleanup-tag
+          }
+          gh release create $env:TAG --repo $env:REPO `
+            --title "SteamVR 多架构离线包 ($env:TAG)" `
+            --generate-notes
+          if ($LASTEXITCODE -ne 0) { throw "创建 Release 失败" }
+
+          foreach ($f in (Get-ChildItem "SteamVR-multiarch.7z*")) {
+            Write-Host "上传 $($f.Name)"
+            gh release upload $env:TAG $f.FullName --repo $env:REPO --clobber
+            if ($LASTEXITCODE -ne 0) { throw "上传 $($f.Name) 失败" }
+          }
+          Write-Host "完成：Release $env:TAG 已发布全部分卷"
