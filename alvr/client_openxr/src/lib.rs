@@ -6,7 +6,6 @@ mod huawei_activity;
 mod huawei_input;
 #[cfg(target_os = "android")]
 mod huawei_runtime;
-mod huawei_session;
 mod interaction;
 mod lobby;
 mod passthrough;
@@ -41,26 +40,6 @@ use stream::StreamContext;
 
 #[cfg(target_os = "android")]
 static HUAWEI_EXIT_REQUESTED: AtomicBool = AtomicBool::new(false);
-
-/// 用「VR Glass 直接挂在我们自写 XrShim 上」的模式（例如 RK3566 盒子 HDMI 直连）时，
-/// 放一个 `<files>/submit_frames` 文件，内容 1/true/yes，ALVR 就会每帧 xrEndFrame，
-/// 由 shim 里的合成器做左右眼 SBS 输出。真华为手机上没有这个文件，行为不变。
-#[cfg(target_os = "android")]
-#[allow(dead_code)]
-fn submit_frames_override() -> bool {
-    std::fs::read_to_string("/sdcard/Android/data/com.lht.huaweivr.alvr/files/submit_frames")
-        .map(|s| {
-            let s = s.trim().to_ascii_lowercase();
-            s == "1" || s == "true" || s == "yes" || s == "on"
-        })
-        .unwrap_or(false)
-}
-
-#[cfg(not(target_os = "android"))]
-#[allow(dead_code)]
-fn submit_frames_override() -> bool {
-    false
-}
 
 #[cfg(target_os = "android")]
 fn request_huawei_exit() {
@@ -263,7 +242,8 @@ fn entry_point_with_window(_huawei_native_window: Option<*mut c_void>) {
     exts.fb_composition_layer_settings = available_extensions.fb_composition_layer_settings;
     exts.fb_display_refresh_rate = available_extensions.fb_display_refresh_rate;
     exts.fb_eye_tracking_social = available_extensions.fb_eye_tracking_social;
-    // Not available in the vendored Huawei OpenXR bindings (see extra_extensions::face_tracking2_fb).
+    // The vendored Huawei OpenXR bindings predate XR_FB_face_tracking2 and the Huawei runtime
+    // does not expose it; the field only exists on the non-Android bindings.
     #[cfg(not(target_os = "android"))]
     {
         exts.fb_face_tracking2 = available_extensions.fb_face_tracking2;
@@ -522,9 +502,7 @@ fn entry_point_with_window(_huawei_native_window: Option<*mut c_void>) {
             // HVRSDK 3.5 does not expose XR_FB_display_refresh_rate, but the physical Huawei VR
             // display and Runtime compositor both run at 70 Hz. Advertising the generic 90 Hz
             // fallback overloads the Android 10 software decoder and mismatches frame pacing.
-            // The rate advertised here is also the server's frame pacing target, so it can be
-            // lowered (e.g. to 35 Hz) through `debug.alvr.refresh_rate`.
-            crate::huawei_session::refresh_rates()
+            vec![70.0]
         } else if exts.fb_display_refresh_rate {
             xr_session.enumerate_display_refresh_rates().unwrap()
         } else {
@@ -540,11 +518,9 @@ fn entry_point_with_window(_huawei_native_window: Option<*mut c_void>) {
         let capabilities = ClientCapabilities {
             default_view_resolution,
             refresh_rates,
-            // [HVR-FIX] Force foveated_encoding=false for the VR Glass client.
-            // The XrShim renderer cannot invert ALVR's fixed foveated encoding;
-            // when the server enables it the video collapses to blank frames.
-            // P30 (Huawei platform) also reports false and streams real scenes.
-            foveated_encoding: false,
+            // The Huawei direct framebuffer renderer does not yet implement ALVR's fixed
+            // foveated encoding inverse mapping. Keep the server on a linear stereo stream.
+            foveated_encoding: platform != Platform::Unknown && !platform.is_huawei(),
             encoder_high_profile: platform != Platform::Unknown,
             encoder_10_bits: platform != Platform::Unknown,
             encoder_av1: matches!(
@@ -595,48 +571,20 @@ fn entry_point_with_window(_huawei_native_window: Option<*mut c_void>) {
         let mut passthrough_layer = None;
 
         let mut event_storage = xr::EventDataBuffer::new();
-        // Temporary trace: if the Huawei render thread stalls, these tell us which call blocks.
-        let mut loop_trace = 0_u32;
         'render_loop: loop {
-            let trace = platform.is_huawei() && loop_trace < 5000;
-            if trace {
-                info!("[HVR-DIAG] frame {loop_trace}: loop top");
-            }
-            loop_trace = loop_trace.saturating_add(1);
             #[cfg(target_os = "android")]
             if platform.is_huawei() && HUAWEI_EXIT_REQUESTED.load(Ordering::Acquire) {
                 info!("[HVR-DIAG] Huawei Activity requested OpenXR shutdown");
                 break 'session_loop;
             }
 
-            // The Huawei runtime's xrPollEvent blocks once its queue is drained instead of
-            // returning XR_EVENT_UNAVAILABLE, which parks the render thread a couple of seconds
-            // after startup. Poll only until the session is running (that is what delivers READY,
-            // which is required to call xrBeginSession) and stop afterwards; shutdown is driven by
-            // HUAWEI_EXIT_REQUESTED instead.
-            if trace {
-                info!(
-                    "[HVR-DIAG] frame {}: before xr poll (running={session_running})",
-                    loop_trace - 1
-                );
-            }
-
-            if !platform.is_huawei() || !session_running {
-                while let Some(event) = xr_instance.poll_event(&mut event_storage).unwrap() {
+            while let Some(event) = xr_instance.poll_event(&mut event_storage).unwrap() {
                 match event {
                     xr::Event::EventsLost(event) => {
                         error!("OpenXR: lost {} events!", event.lost_event_count());
                     }
                     xr::Event::InstanceLossPending(_) => break 'session_loop,
-                    xr::Event::SessionStateChanged(event) => {
-                        if platform.is_huawei() {
-                            info!(
-                                "[HVR-DIAG] Huawei session state changed to {:?}",
-                                event.state()
-                            );
-                        }
-
-                        match event.state() {
+                    xr::Event::SessionStateChanged(event) => match event.state() {
                         xr::SessionState::READY => {
                             xr_session
                                 .begin(xr::ViewConfigurationType::PRIMARY_STEREO)
@@ -661,8 +609,7 @@ fn entry_point_with_window(_huawei_native_window: Option<*mut c_void>) {
                             break 'render_loop
                         }
                         _ => (),
-                        }
-                    }
+                    },
                     xr::Event::ReferenceSpaceChangePending(event) => {
                         info!(
                             "ReferenceSpaceChangePending type: {:?}",
@@ -690,19 +637,11 @@ fn entry_point_with_window(_huawei_native_window: Option<*mut c_void>) {
                     }
                     _ => (),
                 }
-                }
             }
 
             if !session_running {
                 thread::sleep(Duration::from_millis(100));
                 continue;
-            }
-
-            if trace {
-                info!(
-                    "[HVR-DIAG] frame {}: events drained",
-                    loop_trace - 1
-                );
             }
 
             while let Some(event) = core_context.poll_event() {
@@ -713,10 +652,6 @@ fn entry_point_with_window(_huawei_native_window: Option<*mut c_void>) {
                     }
                     ClientCoreEvent::StreamingStarted(config) => {
                         let config = ParsedStreamConfig::new(&config);
-
-                        if platform.is_huawei() {
-                            info!("[HVR-DIAG] StreamingStarted handled, building StreamContext");
-                        }
 
                         let context = StreamContext::new(
                             Arc::clone(&core_context),
@@ -797,17 +732,7 @@ fn entry_point_with_window(_huawei_native_window: Option<*mut c_void>) {
             let vsync_time =
                 Duration::from_nanos(frame_state.predicted_display_time.as_nanos() as _);
 
-            if trace {
-                info!(
-                    "[HVR-DIAG] frame {}: wait ok, should_render={}",
-                    loop_trace - 1,
-                    frame_state.should_render
-                );
-            }
-
-            if let Err(e) = xr_frame_stream.begin() {
-                panic!("xrBeginFrame failed: {e}");
-            }
+            xr_frame_stream.begin().unwrap();
 
             if !frame_state.should_render {
                 xr_frame_stream
@@ -821,24 +746,12 @@ fn entry_point_with_window(_huawei_native_window: Option<*mut c_void>) {
                 continue;
             }
 
-            if trace {
-                info!(
-                    "[HVR-DIAG] frame {}: rendering (stream={})",
-                    loop_trace - 1,
-                    stream_context.is_some()
-                );
-            }
-
             // todo: allow rendering lobby and stream layers at the same time and add cross fade
             let (layer, display_time) = if let Some(stream) = &mut stream_context {
                 stream.render(frame_interval, vsync_time)
             } else {
                 (lobby.render(vsync_time), vsync_time)
             };
-
-            if trace {
-                info!("[HVR-DIAG] frame {}: render done", loop_trace - 1);
-            }
 
             let layers: &[&xr::CompositionLayerBase<_>] =
                 if let Some(passthrough_layer) = &passthrough_layer {
@@ -864,13 +777,13 @@ fn entry_point_with_window(_huawei_native_window: Option<*mut c_void>) {
                 error!("End frame failed! {e}, timestamp: {display_time:?}, time: {time:?}");
 
                 if !platform.is_vive() {
-                    // Closing the failed frame again is best effort: never let the retry itself
-                    // panic and take the process down.
-                    let _ = xr_frame_stream.end(
-                        frame_state.predicted_display_time,
-                        xr::EnvironmentBlendMode::OPAQUE,
-                        &[],
-                    );
+                    xr_frame_stream
+                        .end(
+                            frame_state.predicted_display_time,
+                            xr::EnvironmentBlendMode::OPAQUE,
+                            &[],
+                        )
+                        .unwrap();
                 }
             }
         }

@@ -241,26 +241,6 @@ impl Lobby {
             .sync_actions(&[(&self.interaction_ctx.read().action_set).into()])
             .ok();
 
-        // Huawei: log every button transition locally, so the remote can be verified without a
-        // server connection (during streaming the same states are sent over the network instead).
-        if self.platform.is_huawei() {
-            interaction::log_huawei_button_changes(
-                &self.xr_session,
-                &self.interaction_ctx.read().button_actions,
-            );
-        }
-
-        #[cfg(target_os = "android")]
-        if self.platform.is_huawei() {
-            static LOBBY_TRACE: std::sync::atomic::AtomicU32 =
-                std::sync::atomic::AtomicU32::new(0);
-            let n = LOBBY_TRACE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-
-            if n < 200 {
-                info!("[HVR-DIAG] lobby frame {n}: actions synced, reading hand data");
-            }
-        }
-
         // future_time doesn't have to be any particular value, just something after vsync_time
         let future_time = vsync_time + Duration::from_millis(80);
         let left_hand_data = interaction::get_hand_data(
