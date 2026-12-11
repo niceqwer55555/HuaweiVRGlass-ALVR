@@ -11,8 +11,9 @@ name: Download & Package SteamVR (multi-arch)
 #   - 手动 workflow_dispatch（tag / 架构 / 分卷大小均可填）
 #   - push steamvr-* 标签
 #
-# 产物：Release <tag> 上每个架构一个分卷包，文件名带版本号 + 架构，例如：
-#       SteamVR-2.18.4-win64.7z.001 / ...-win32... / ...-linux64... / ...-macos64...
+# 产物：Release <tag> 上每个架构一个分卷包，文件名带版本号 + 平台 + 架构位宽，例如：
+#       SteamVR-2.18.4-win-x86_64.7z.001 / ...-win-x86... / ...-linux-x86_64... / ...-macos-x86_64...
+#       架构位宽用 x86 / x86_64；SteamVR 官方无 arm64 版本，故不产出 arm64 包。
 #       版本号从下载内容（version.txt / appmanifest buildid）自动探测。
 # 安全：仅用内置 secrets.GITHUB_TOKEN，无 PAT 明文。
 # =============================================================================
@@ -104,7 +105,7 @@ jobs:
           @(
             "SteamVR 多架构离线包",
             "来源：Steam appid 250820 (免费软件)，steamcmd 匿名下载",
-            "架构目录对应：windows64=Windows x64, windows32=Windows x86, linux64=Linux x64, macos64=macOS x64",
+            "架构目录/标签对应：windows64=win-x86_64, windows32=win-x86, linux64=linux-x86_64, macos64=macos-x86_64",
             "下载成功架构: $($ok -join ',')",
             "下载失败架构: $($failed -join ',')",
             "生成时间: $(Get-Date -Format o)"
@@ -153,12 +154,13 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $sevenz = 'C:\Program Files\7-Zip\7z.exe'
           if (-not (Test-Path $sevenz)) { $sevenz = '7z' }
-          # 目录名 -> 压缩包里的架构标签（明确区分 win / linux 及位数）
+          # 目录名 -> 压缩包架构标签：平台 + 位宽（x86 / x86_64）。
+          # SteamVR 官方无 arm64，故不产出 arm64 包。
           $labelMap = @{
-            'windows64' = 'win64'
-            'windows32' = 'win32'
-            'linux64'   = 'linux64'
-            'macos64'   = 'macos64'
+            'windows64' = 'win-x86_64'
+            'windows32' = 'win-x86'
+            'linux64'   = 'linux-x86_64'
+            'macos64'   = 'macos-x86_64'
           }
           foreach ($arch in ($env:OK_ARCHES -split ',' | Where-Object { $_ })) {
             $label = $labelMap[$arch]
