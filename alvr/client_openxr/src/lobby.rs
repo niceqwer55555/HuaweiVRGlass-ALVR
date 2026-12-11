@@ -171,11 +171,11 @@ impl Lobby {
 
         #[cfg(target_os = "android")]
         let renderer = if platform.is_huawei() {
+            let _ = swapchain_textures;
             LobbyRendererBackend::Huawei(HuaweiFramebufferRenderer::new(
                 gfx_ctx,
                 view_resolution,
                 initial_hud_message,
-                swapchain_textures,
             ))
         } else {
             LobbyRendererBackend::Standard(LobbyRenderer::new(
@@ -368,22 +368,13 @@ impl Lobby {
             }
             #[cfg(target_os = "android")]
             LobbyRendererBackend::Huawei(renderer) => {
-                static LOBBY_RENDER_TRACE: std::sync::atomic::AtomicU32 =
-                    std::sync::atomic::AtomicU32::new(0);
-                let n = LOBBY_RENDER_TRACE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-
-                // The Huawei runtime rejects every swapchain call: xrAcquireSwapchainImage needs a
-                // begun frame (this runtime has no working xrBeginFrame) and its enumerated image
-                // handles are all zero anyway. The renderer draws straight into the HVR surface
-                // instead, so simply render both eyes and let xrEndFrame carry no layers.
                 for eye in 0..2 {
-                    if n < 200 {
-                        info!("[HVR-DIAG] lobby frame {n}: render eye {eye}");
-                    }
+                    self.swapchains[eye].acquire_image().unwrap();
+                    self.swapchains[eye]
+                        .wait_image(xr::Duration::INFINITE)
+                        .unwrap();
                     renderer.render_view(eye);
-                    if n < 200 {
-                        info!("[HVR-DIAG] lobby frame {n}: rendered eye {eye}");
-                    }
+                    self.swapchains[eye].release_image().unwrap();
                 }
             }
         }

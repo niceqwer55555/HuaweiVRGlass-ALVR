@@ -18,7 +18,7 @@ use alvr_common::settings_schema::Switch;
 use alvr_common::{
     error,
     glam::{Quat, UVec2, Vec3},
-    info, warn,
+    info,
     parking_lot::RwLock,
     Fov, Pose, HAND_LEFT_ID,
 };
@@ -46,6 +46,7 @@ static HUAWEI_EXIT_REQUESTED: AtomicBool = AtomicBool::new(false);
 /// 放一个 `<files>/submit_frames` 文件，内容 1/true/yes，ALVR 就会每帧 xrEndFrame，
 /// 由 shim 里的合成器做左右眼 SBS 输出。真华为手机上没有这个文件，行为不变。
 #[cfg(target_os = "android")]
+#[allow(dead_code)]
 fn submit_frames_override() -> bool {
     std::fs::read_to_string("/sdcard/Android/data/com.lht.huaweivr.alvr/files/submit_frames")
         .map(|s| {
@@ -593,31 +594,6 @@ fn entry_point_with_window(_huawei_native_window: Option<*mut c_void>) {
         let mut stream_context = None::<StreamContext>;
         let mut passthrough_layer = None;
 
-        // The Huawei legacy runtime does not implement the OpenXR frame loop (xrWaitFrame leaves
-        // predictedDisplayTime at zero, xrBeginFrame and xrEndFrame are both rejected), because it
-        // renders locally into the HVR surface it handed to the Activity. Drive the loop with a
-        // fixed period instead of asking the runtime for frame timing.
-        let huawei_frame_period = platform.is_huawei().then(|| {
-            let hz = crate::huawei_session::refresh_rates()
-                .first()
-                .copied()
-                .filter(|hz| *hz > 1.0)
-                .unwrap_or(70.0);
-            info!("[HVR-DIAG] Huawei render loop paced at {hz}Hz");
-
-            Duration::from_secs_f64(1.0 / hz as f64)
-        });
-
-        // 真华为设备上，华为运行时会自己合成 app 的 EGL surface，所以 ALVR 不能提交图层；
-        // 但换成我们自写的 XrShim（例如把 VR Glass 直接接在 RK3566 盒子的 HDMI 上）时，
-        // 合成是由 shim 里的 xrEndFrame 做的，ALVR 必须每帧提交，否则画面永远上不了屏。
-        // 用 files/submit_frames 这个文件区分两者。
-        let huawei_submit_frames = platform.is_huawei() && submit_frames_override();
-        let huawei_native_compositor = platform.is_huawei() && !huawei_submit_frames;
-        if huawei_submit_frames {
-            info!("[HVR-DIAG] Huawei shim compositor: 每帧提交图层 (xrEndFrame)");
-        }
-
         let mut event_storage = xr::EventDataBuffer::new();
         // Temporary trace: if the Huawei render thread stalls, these tell us which call blocks.
         let mut loop_trace = 0_u32;
@@ -809,32 +785,15 @@ fn entry_point_with_window(_huawei_native_window: Option<*mut c_void>) {
                 }
             }
 
-            let frame_state = if let Some(period) = huawei_frame_period {
-                // The runtime never fills in frame timing, so manufacture a frame state from its
-                // own clock. Its compositor only needs a sane, monotonically increasing display
-                // time to locate the views for this frame.
-                let now = crate::xr_runtime_now(xr_session.instance())
-                    .map(|t| t.as_nanos())
-                    .unwrap_or_default();
-                let period_nanos = period.as_nanos() as i64;
-
-                xr::FrameState {
-                    predicted_display_time: xr::Time::from_nanos(now + period_nanos),
-                    predicted_display_period: xr::Duration::from_nanos(period_nanos),
-                    should_render: true,
-                }
-            } else {
-                match xr_frame_waiter.wait() {
-                    Ok(state) => state,
-                    Err(e) => {
-                        error!("{e}");
-                        panic!();
-                    }
+            let frame_state = match xr_frame_waiter.wait() {
+                Ok(state) => state,
+                Err(e) => {
+                    error!("{e}");
+                    panic!();
                 }
             };
-            let frame_interval = Duration::from_nanos(
-                frame_state.predicted_display_period.as_nanos() as _
-            );
+            let frame_interval =
+                Duration::from_nanos(frame_state.predicted_display_period.as_nanos() as _);
             let vsync_time =
                 Duration::from_nanos(frame_state.predicted_display_time.as_nanos() as _);
 
@@ -846,25 +805,18 @@ fn entry_point_with_window(_huawei_native_window: Option<*mut c_void>) {
                 );
             }
 
-            // The Huawei runtime has no usable frame loop: xrBeginFrame answers
-            // XR_ERROR_VALIDATION_FAILURE for every frame and xrEndFrame then reports a broken
-            // call order. Since a begun frame is a precondition for xrAcquireSwapchainImage, the
-            // Huawei renderers never touch an OpenXR swapchain either -- they draw into the HVR
-            // surface handed over by Java, and nothing is submitted when the frame ends.
-            if !huawei_native_compositor {
-                if let Err(e) = xr_frame_stream.begin() {
-                    panic!("xrBeginFrame failed: {e}");
-                }
+            if let Err(e) = xr_frame_stream.begin() {
+                panic!("xrBeginFrame failed: {e}");
             }
 
             if !frame_state.should_render {
-                if !huawei_native_compositor {
-                    let _ = xr_frame_stream.end(
+                xr_frame_stream
+                    .end(
                         frame_state.predicted_display_time,
                         xr::EnvironmentBlendMode::OPAQUE,
                         &[],
-                    );
-                }
+                    )
+                    .unwrap();
 
                 continue;
             }
@@ -875,13 +827,6 @@ fn entry_point_with_window(_huawei_native_window: Option<*mut c_void>) {
                     loop_trace - 1,
                     stream_context.is_some()
                 );
-            }
-
-            // The Huawei runtime repeatedly takes the application's EGL surface for its own
-            // compositor pass. Once it does, the next GL call on this thread blocks forever, which
-            // froze the render loop about a second after startup. Re-bind our context every frame.
-            if platform.is_huawei() {
-                graphics_context.make_current();
             }
 
             // todo: allow rendering lobby and stream layers at the same time and add cross fade
@@ -895,14 +840,6 @@ fn entry_point_with_window(_huawei_native_window: Option<*mut c_void>) {
                 info!("[HVR-DIAG] frame {}: render done", loop_trace - 1);
             }
 
-            if huawei_native_compositor {
-                // 真华为设备：华为运行时会合成 app 刚画进去的那个 surface，并且拒绝所有
-                // 帧循环提交，所以这里什么都不用结束；自己按固定周期节拍即可。
-                thread::sleep(huawei_frame_period.unwrap_or(frame_interval));
-
-                continue;
-            }
-
             let layers: &[&xr::CompositionLayerBase<_>] =
                 if let Some(passthrough_layer) = &passthrough_layer {
                     &[passthrough_layer, &layer.build()]
@@ -913,7 +850,9 @@ fn entry_point_with_window(_huawei_native_window: Option<*mut c_void>) {
             // Huawei's legacy runtime moves the application EGL context to its compositor after
             // releasing the acquired images. The official sample calls xrEndFrame directly;
             // trying to reclaim the context here fails with EGL_BAD_ACCESS.
-            graphics_context.make_current();
+            if !platform.is_huawei() {
+                graphics_context.make_current();
+            }
             let res = xr_frame_stream.end(
                 to_xr_time(display_time),
                 xr::EnvironmentBlendMode::OPAQUE,

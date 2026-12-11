@@ -238,11 +238,11 @@ impl StreamContext {
 
         #[cfg(target_os = "android")]
         let renderer = if platform.is_huawei() {
+            let _ = swapchain_textures;
             StreamRendererBackend::Huawei(HuaweiStreamRenderer::new(
                 gfx_ctx,
                 target_view_resolution,
                 config.use_full_range && !config.enable_hdr,
-                swapchain_textures.clone(),
             ))
         } else {
             StreamRendererBackend::Standard(StreamRenderer::new(
@@ -424,12 +424,7 @@ impl StreamContext {
             // slots leave one retained frame and two slots for acquiring/discarding stale frames.
             image_reader_max_images: if use_hisi_decoder { 3 } else { 10 },
             prefer_latest_frame: false,
-            // [HVR-FIX] retain_last_frame=true for the VR Glass client: the XrShim
-            // swapchain renderer needs the decoder to actively hand over the newest
-            // frame (pop_back). With false, the in_use-based queue stalls and every
-            // decoded frame overflows -> the eye texture stays a flat clear color.
-            // P30 (Huawei platform) already used true and streams real frames.
-            retain_last_frame: true,
+            retain_last_frame: self.platform.is_huawei(),
             render_output_immediately: use_hisi_decoder,
             configured_frame_size,
             options: self.config.decoder_options.clone(),
@@ -592,16 +587,26 @@ impl StreamContext {
             StreamRendererBackend::Huawei(renderer) => {
                 for eye in 0..2 {
                     if eye == 0 && self.huawei_swapchain_trace.get() & 0x01 == 0 {
-                        alvr_common::info!(
-                            "[HVR-DIAG] Huawei stream: drawing straight into the HVR surface, no swapchain"
-                        );
+                        alvr_common::info!("[HVR-DIAG] Huawei stream swapchain: before acquire");
                         self.huawei_swapchain_trace
                             .set(self.huawei_swapchain_trace.get() | 0x01);
                     }
-                    // No OpenXR swapchain on this platform: it has no working xrBeginFrame, so
-                    // xrAcquireSwapchainImage is rejected and the enumerated image handles are
-                    // zero. The renderer writes into the HVR surface the runtime handed us.
+                    self.swapchains[eye].acquire_image().unwrap();
+                    if eye == 0 && self.huawei_swapchain_trace.get() & 0x02 == 0 {
+                        alvr_common::info!("[HVR-DIAG] Huawei stream swapchain: after acquire");
+                        self.huawei_swapchain_trace
+                            .set(self.huawei_swapchain_trace.get() | 0x02);
+                    }
+                    self.swapchains[eye]
+                        .wait_image(xr::Duration::INFINITE)
+                        .unwrap();
+                    if eye == 0 && self.huawei_swapchain_trace.get() & 0x04 == 0 {
+                        alvr_common::info!("[HVR-DIAG] Huawei stream swapchain: after wait");
+                        self.huawei_swapchain_trace
+                            .set(self.huawei_swapchain_trace.get() | 0x04);
+                    }
                     unsafe { renderer.render_view(buffer_ptr, eye) };
+                    self.swapchains[eye].release_image().unwrap();
                 }
             }
         }
