@@ -6,6 +6,7 @@ name: Build Huawei VR Glass ALVR
 # 产物：
 #   - Windows 串流服务端（--gpl 内置 x264 软编 + NVENC 修复 + 华为配置脚本）
 #   - Android 华为魔改客户端（可选，需私有 SDK，见下文）
+#   - 源代码压缩包（git archive，文件名带 tag）
 #
 # 触发：
 #   - 手动 workflow_dispatch（可填 tag / 标题 / 是否预发布 / 是否构建客户端）
@@ -318,12 +319,48 @@ jobs:
           path: ${{ steps.apk.outputs.apk }}
           if-no-files-found: error
 
+  # ── 源代码：用 git archive 打包跟踪的源码（自动排除 build/target/deps 等产物）─
+  package-source:
+    name: 打包源代码
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 解析 tag
+        id: meta
+        shell: bash
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          TAG="${INPUT_TAG:-$REF_NAME}"
+          SAFE=$(printf '%s' "$TAG" | tr -c 'A-Za-z0-9._-' '_')
+          echo "tag=$SAFE" >> "$GITHUB_OUTPUT"
+
+      - name: git archive 打包源码
+        shell: bash
+        run: |
+          set -e
+          OUT="HuaweiVRGlass-ALVR-Source-${{ steps.meta.outputs.tag }}.zip"
+          # 只含 git 跟踪文件；排除子模块指针目录中的大文件由 git archive 天然处理
+          git archive --format=zip -o "$OUT" HEAD
+          echo "source=$OUT" >> "$GITHUB_OUTPUT"
+          ls -lh "$OUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: source
+          path: HuaweiVRGlass-ALVR-Source-*.zip
+          if-no-files-found: error
+
   # ── 发布：v* 标签时把全部产物上传到 Release ───────────────────────────────
   release:
     name: 上传到 Release
     if: ${{ startsWith(github.ref, 'refs/tags/') || github.event.inputs.publish_release == 'true' }}
     # 不依赖 verify：它只是信息性检查（continue-on-error），且客户端 job 在 SDK 缺失时会跳过
-    needs: [build-server-windows, build-client-android]
+    needs: [build-server-windows, build-client-android, package-source]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -361,7 +398,7 @@ jobs:
             if [ "$PRERELEASE" = "true" ]; then PRE="--prerelease"; fi
             gh release create "$TAG" --repo "$REPO" --title "$NAME" --generate-notes $PRE
           fi
-          # 上传所有产物（服务端 zip、客户端 apk）
+          # 上传所有产物（服务端 zip、客户端 apk、源代码 zip）
           while IFS= read -r -d '' f; do
             echo "upload: $f"
             gh release upload "$TAG" "$f" --repo "$REPO" --clobber
