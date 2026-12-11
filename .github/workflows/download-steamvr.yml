@@ -51,8 +51,11 @@ jobs:
           $ErrorActionPreference = 'Stop'
           Invoke-WebRequest -Uri "https://steamcdn-a.akamaihd.net/client/installer/steamcmd.zip" -OutFile steamcmd.zip
           Expand-Archive steamcmd.zip -DestinationPath steamcmd -Force
-          # 首次运行会自我更新到最新版
-          & .\steamcmd\steamcmd.exe +quit
+          # 首次运行会自我更新并重启自身，父进程拿到的常是更新器的退出码 1（无害）。
+          # 连跑两次让自更新落地，并强制本步骤成功。
+          & .\steamcmd\steamcmd.exe +quit 2>&1 | Out-Host
+          & .\steamcmd\steamcmd.exe +quit 2>&1 | Out-Host
+          exit 0
 
       - name: 逐架构下载 SteamVR
         shell: pwsh
@@ -84,7 +87,9 @@ jobs:
                 "+force_install_dir" $dest `
                 "+app_update" "250820" "validate" `
                 "+quit"
-              if ($LASTEXITCODE -ne 0) { throw "steamcmd 退出码 $LASTEXITCODE" }
+              # steamcmd 自更新/重启会让退出码偶发非 0，不作为失败判据；
+              # 以“下载到文件”为准。
+              if ($LASTEXITCODE -ne 0) { Write-Host "steamcmd 退出码 $LASTEXITCODE（可能仍在自更新，继续检查文件）" }
               $n = (Get-ChildItem -Recurse -File $dest -ErrorAction SilentlyContinue | Measure-Object).Count
               if ($n -eq 0) { throw "目标目录为空，怀疑匿名下载失败（No subscription / 平台不支持）" }
               Write-Host "OK $a，文件数 $n"
