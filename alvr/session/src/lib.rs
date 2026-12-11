@@ -631,7 +631,7 @@ mod tests {
             assert!(matches!(resolution, FrameSize::Scale(scale) if scale == 1.0));
         }
 
-        assert_eq!(settings.video.preferred_fps, 72.0);
+        assert_eq!(settings.video.preferred_fps, 70.0);
     }
 
     #[test]

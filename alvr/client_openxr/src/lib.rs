@@ -500,10 +500,10 @@ fn entry_point_with_window(_huawei_native_window: Option<*mut c_void>) {
         graphics_context.make_current();
 
         let refresh_rates = if platform.is_huawei() {
-            // HVRSDK 3.5 does not expose XR_FB_display_refresh_rate, but the physical Huawei VR
-            // display and Runtime compositor both run at 70 Hz. Advertising the generic 90 Hz
-            // fallback overloads the Android 10 software decoder and mismatches frame pacing.
-            vec![70.0]
+            // HVRSDK 3.5 does not expose XR_FB_display_refresh_rate. The physical panel runs at
+            // 70 Hz, so that is the default; 90 Hz is also advertised so the server can be set to
+            // it explicitly (e.g. via a custom preferred_fps) when the setup can sustain it.
+            vec![70.0, 90.0]
         } else if exts.fb_display_refresh_rate {
             xr_session.enumerate_display_refresh_rates().unwrap()
         } else {

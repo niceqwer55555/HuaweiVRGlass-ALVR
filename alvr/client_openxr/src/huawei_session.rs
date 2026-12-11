@@ -221,7 +221,8 @@ pub fn refresh_rates() -> Vec<f32> {
         }
     }
 
-    vec![DEFAULT_REFRESH_RATE]
+    // Default to the physical 70 Hz panel; also advertise 90 Hz so the server can opt into it.
+    vec![DEFAULT_REFRESH_RATE, 90.0]
 }
 
 #[cfg(test)]
