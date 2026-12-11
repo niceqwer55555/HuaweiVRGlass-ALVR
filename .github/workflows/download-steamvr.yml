@@ -116,6 +116,9 @@ jobs:
           "OK_ARCHES=$($ok -join ',')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           Get-ChildItem -Recurse -File $outRoot | Measure-Object -Property Length -Sum |
             ForEach-Object { Write-Host ("总计 {0} 个文件, {1:N2} GiB" -f $_.Count, ($_.Sum / 1GB)) }
+          # 末尾清零：最后一个 steamcmd 的 $LASTEXITCODE（可能来自失败的架构）
+          # 否则会被 PowerShell 当作整个步骤退出码，导致 job 误判失败、跳过发布。
+          exit 0
 
       - name: 探测 SteamVR 版本号
         shell: pwsh
