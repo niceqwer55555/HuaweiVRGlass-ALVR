@@ -1,7 +1,7 @@
 name: Download & Package SteamVR (multi-arch)
 
 # =============================================================================
-# SteamVR 多架构离线包：下载 -> 1GB 分卷压缩 -> 发布到 Release
+# SteamVR 多架构离线包：下载 -> 按架构 1GB 分卷压缩 -> 发布到 Release
 #
 # 背景：SteamVR (appid 250820) 是免费软件，可用 steamcmd 匿名账号下载。
 #       下载不同平台/架构通过 @sSteamCmdForcePlatformType / Bitness 切换。
@@ -11,8 +11,9 @@ name: Download & Package SteamVR (multi-arch)
 #   - 手动 workflow_dispatch（tag / 架构 / 分卷大小均可填）
 #   - push steamvr-* 标签
 #
-# 产物：Release <tag> 上的 SteamVR-<版本>-multiarch.7z.001/.002/... （每卷默认 1GB）
-#       版本号从下载内容（version.txt / appmanifest buildid）自动探测并写入文件名
+# 产物：Release <tag> 上每个架构一个分卷包，文件名带版本号 + 架构，例如：
+#       SteamVR-2.18.4-win64.7z.001 / ...-win32... / ...-linux64... / ...-macos64...
+#       版本号从下载内容（version.txt / appmanifest buildid）自动探测。
 # 安全：仅用内置 secrets.GITHUB_TOKEN，无 PAT 明文。
 # =============================================================================
 
@@ -71,6 +72,7 @@ jobs:
           $outRoot = Join-Path $pwd 'SteamVR'
           New-Item -ItemType Directory -Force -Path $outRoot | Out-Null
           $failed = @()
+          $ok = @()
 
           foreach ($a in ($env:ARCHES -split ',')) {
             $a = $a.Trim()
@@ -93,6 +95,7 @@ jobs:
               $n = (Get-ChildItem -Recurse -File $dest -ErrorAction SilentlyContinue | Measure-Object).Count
               if ($n -eq 0) { throw "目标目录为空，怀疑匿名下载失败（No subscription / 平台不支持）" }
               Write-Host "OK $a，文件数 $n"
+              $ok += $a
             } catch {
               Write-Host "失败 $a : $_"
               $failed += $a
@@ -103,11 +106,14 @@ jobs:
             "SteamVR 多架构离线包",
             "来源：Steam appid 250820 (免费软件)，steamcmd 匿名下载",
             "架构目录对应：windows64=Windows x64, windows32=Windows x86, linux64=Linux x64, macos64=macOS x64",
+            "下载成功架构: $($ok -join ',')",
             "下载失败架构: $($failed -join ',')",
             "生成时间: $(Get-Date -Format o)"
           ) | Set-Content -Path (Join-Path $outRoot 'README.txt') -Encoding UTF8
 
           if ($failed.Count -gt 0) { Write-Host "::warning::以下架构下载失败: $($failed -join ',')" }
+          if ($ok.Count -eq 0) { throw "没有任何架构下载成功，中止" }
+          "OK_ARCHES=$($ok -join ',')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           Get-ChildItem -Recurse -File $outRoot | Measure-Object -Property Length -Sum |
             ForEach-Object { Write-Host ("总计 {0} 个文件, {1:N2} GiB" -f $_.Count, ($_.Sum / 1GB)) }
 
@@ -140,7 +146,7 @@ jobs:
           Write-Host "探测到 SteamVR 版本: $ver -> 文件名段: $safe"
           "STEAMVR_VERSION=$safe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-      - name: 7z 分卷压缩
+      - name: 按架构 7z 分卷压缩
         shell: pwsh
         env:
           VOL: ${{ inputs.volume_size || '1g' }}
@@ -148,11 +154,24 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $sevenz = 'C:\Program Files\7-Zip\7z.exe'
           if (-not (Test-Path $sevenz)) { $sevenz = '7z' }
-          $archive = "SteamVR-$env:STEAMVR_VERSION-multiarch.7z"
-          Write-Host "使用 7z: $sevenz, 分卷: -v$env:VOL, 压缩包: $archive"
-          & $sevenz a -t7z "-v$env:VOL" -mx=5 $archive ".\SteamVR"
-          if ($LASTEXITCODE -ne 0) { throw "7z 压缩失败，退出码 $LASTEXITCODE" }
-          Get-ChildItem "$archive*" | Select-Object Name, @{n='MiB';e={[math]::Round($_.Length/1MB,1)}}
+          # 目录名 -> 压缩包里的架构标签（明确区分 win / linux 及位数）
+          $labelMap = @{
+            'windows64' = 'win64'
+            'windows32' = 'win32'
+            'linux64'   = 'linux64'
+            'macos64'   = 'macos64'
+          }
+          foreach ($arch in ($env:OK_ARCHES -split ',' | Where-Object { $_ })) {
+            $label = $labelMap[$arch]
+            if (-not $label) { $label = $arch }
+            $archive = "SteamVR-$env:STEAMVR_VERSION-$label.7z"
+            $dir = Join-Path '.\SteamVR' $arch
+            if (-not (Test-Path $dir)) { Write-Host "跳过 $arch（目录不存在）"; continue }
+            Write-Host "===== 压缩 $arch -> $archive (分卷 -v$env:VOL) ====="
+            & $sevenz a -t7z "-v$env:VOL" -mx=5 $archive $dir
+            if ($LASTEXITCODE -ne 0) { throw "7z 压缩 $arch 失败，退出码 $LASTEXITCODE" }
+            Get-ChildItem "$archive*" | Select-Object Name, @{n='MiB';e={[math]::Round($_.Length/1MB,1)}}
+          }
 
       - name: 发布分卷到 Release
         shell: pwsh
@@ -174,7 +193,7 @@ jobs:
             --generate-notes
           if ($LASTEXITCODE -ne 0) { throw "创建 Release 失败" }
 
-          $parts = @(Get-ChildItem "SteamVR-*-multiarch.7z*")
+          $parts = @(Get-ChildItem "SteamVR-*.7z*")
           if ($parts.Count -eq 0) { throw "未找到分卷文件，上传中止" }
           foreach ($f in $parts) {
             Write-Host "上传 $($f.Name)"
