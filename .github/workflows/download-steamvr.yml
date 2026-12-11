@@ -66,8 +66,8 @@ jobs:
           $map = @{
             'windows64' = @{ platform='windows'; bits='64' }
             'windows32' = @{ platform='windows'; bits='32' }
-            'linux64'   = @{ platform='linux';   bits='64' }
-            'macos64'   = @{ platform='macos';   bits='64' }
+            'linux64'   = @{ platform='linux';   bits=$null }
+            'macos64'   = @{ platform='macos';   bits=$null }
           }
           $outRoot = Join-Path $pwd 'SteamVR'
           New-Item -ItemType Directory -Force -Path $outRoot | Out-Null
@@ -82,13 +82,12 @@ jobs:
             $dest = Join-Path $outRoot $a
             Write-Host "===== 下载 $a (platform=$plat bits=$bits) -> $dest ====="
             try {
-              & .\steamcmd\steamcmd.exe `
-                "+@sSteamCmdForcePlatformType" $plat `
-                "+@sSteamCmdForcePlatformBitness" $bits `
-                "+login" "anonymous" `
-                "+force_install_dir" $dest `
-                "+app_update" "250820" "validate" `
-                "+quit"
+              # 关键：+force_install_dir 必须在 +login 之前，否则 steamcmd 拒绝
+              # 并把文件下到默认目录，导致目标目录为空。
+              $scArgs = @("+force_install_dir", $dest, "+@sSteamCmdForcePlatformType", $plat)
+              if ($bits) { $scArgs += @("+@sSteamCmdForcePlatformBitness", $bits) }
+              $scArgs += @("+login", "anonymous", "+app_update", "250820", "validate", "+quit")
+              & .\steamcmd\steamcmd.exe @scArgs
               # steamcmd 自更新/重启会让退出码偶发非 0，不作为失败判据；
               # 以“下载到文件”为准。
               if ($LASTEXITCODE -ne 0) { Write-Host "steamcmd 退出码 $LASTEXITCODE（可能仍在自更新，继续检查文件）" }
