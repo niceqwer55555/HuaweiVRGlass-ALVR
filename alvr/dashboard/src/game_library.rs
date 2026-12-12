@@ -78,12 +78,14 @@ fn split_args(args: &str) -> Vec<String> {
 
 /// Spawns the game in its own directory. Returns the created process id.
 pub fn launch_game(game: &LocalGame) -> Result<u32> {
-    let exe = Path::new(game.exe.trim().trim_matches('"'));
+    let exe = strip_verbatim_prefix(
+        Path::new(game.exe.trim().trim_matches('"')).to_path_buf(),
+    );
     if !exe.is_file() {
         bail!("找不到可执行文件：{}", exe.display());
     }
 
-    let mut command = Command::new(exe);
+    let mut command = Command::new(&exe);
     if let Some(parent) = exe.parent() {
         command.current_dir(parent);
     }
@@ -191,19 +193,48 @@ fn manifest_json(game: &LocalGame, app_key: &str, exe: &Path) -> serde_json::Val
     })
 }
 
+/// Strip the Windows verbatim (`\\?\`) prefix that `canonicalize()` produces.
+///
+/// On Windows, `std::fs::canonicalize()` returns paths in the verbatim namespace
+/// (e.g. `\\?\C:\Games\game.exe`). When such a path is written into a SteamVR
+/// `.vrmanifest` as `binary_path_windows` / `working_directory`, the game is
+/// launched with that prefix, and Unity/SteamVR rewrite it into the malformed
+/// `//?/C:/...` action-manifest path. `IVRInput::SetActionManifestPath` then
+/// returns 4 (InvalidParam), SteamVR falls back to "legacy input" and every
+/// action handle is InvalidHandle — the controllers look "stuck" with no input.
+///
+/// Stripping the prefix yields an ordinary `C:\...` path, which is exactly what
+/// makes the action manifest register successfully. See the Real VR Fishing
+/// input investigation (2026-12-12).
+fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        // \\?\UNC\server\share\... -> \\server\share\...
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        // \\?\C:\... -> C:\...
+        return PathBuf::from(rest);
+    }
+    path
+}
+
 /// Returns an absolute, normalized path without requiring the file to exist.
 /// `canonicalize()` is preferred (it also resolves `..` and symlinks), with a
 /// `current_dir().join()` fallback for paths that do not exist yet.
+///
+/// The result is always stripped of the Windows verbatim prefix so it can be
+/// safely handed to SteamVR (see `strip_verbatim_prefix`).
 fn absolute_path(path: &Path) -> PathBuf {
     if let Ok(canonical) = path.canonicalize() {
-        return canonical;
+        return strip_verbatim_prefix(canonical);
     }
     if path.is_absolute() {
-        return path.to_path_buf();
+        return strip_verbatim_prefix(path.to_path_buf());
     }
     match std::env::current_dir() {
-        Ok(cwd) => cwd.join(path),
-        Err(_) => path.to_path_buf(),
+        Ok(cwd) => strip_verbatim_prefix(cwd.join(path)),
+        Err(_) => strip_verbatim_prefix(path.to_path_buf()),
     }
 }
 
@@ -283,8 +314,8 @@ pub fn register_with_steamvr(runtime_root: &Path, game: &LocalGame) -> Result<()
 
 #[cfg(test)]
 mod tests {
-    use super::{manifest_json, manifest_slug, split_args, LocalGame};
-    use std::path::Path;
+    use super::{manifest_json, manifest_slug, split_args, strip_verbatim_prefix, LocalGame};
+    use std::path::{Path, PathBuf};
 
     #[test]
     fn splits_quoted_arguments() {
@@ -313,6 +344,30 @@ mod tests {
         assert!(b.starts_with("game-"));
         assert_ne!(a, b);
         assert_eq!(manifest_slug("节奏光剑"), a);
+    }
+
+    #[test]
+    fn strips_verbatim_drive_prefix() {
+        // canonicalize() on Windows yields \\?\C:\... — must become C:\...
+        assert_eq!(
+            strip_verbatim_prefix(PathBuf::from(r"\\?\C:\My Games\game.exe")),
+            PathBuf::from(r"C:\My Games\game.exe")
+        );
+    }
+
+    #[test]
+    fn strips_verbatim_unc_prefix() {
+        // \\?\UNC\server\share\... -> \\server\share\...
+        assert_eq!(
+            strip_verbatim_prefix(PathBuf::from(r"\\?\UNC\nas\vr\game.exe")),
+            PathBuf::from(r"\\nas\vr\game.exe")
+        );
+    }
+
+    #[test]
+    fn leaves_ordinary_paths_untouched() {
+        let ordinary = PathBuf::from(r"D:\game\VR\Beat Saber.exe");
+        assert_eq!(strip_verbatim_prefix(ordinary.clone()), ordinary);
     }
 
     #[test]

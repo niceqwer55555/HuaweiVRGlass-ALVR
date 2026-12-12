@@ -83,3 +83,9 @@
 - 关键证据：该 APK 内部 classes.dex(f6b3d981)、libalvr_client_openxr.so(80068d91，原版8-15，67.5MB not stripped)、libxr_loader.so(7d2cd6d4) 三项与纯原版 orig.apk(ea8ea7df) 完全一致，仅重新签名/时间戳不同 → 功能与原版等价，可用。
 - 该 so 不含首帧重试/房间边界/3DoF（这些只在 fork 自编译 so 里；自编译 so 实测进VR闪退/首帧被拒）。
 - 最终决策：客户端用 tag1.0 的 orig-native APK 作为内置资产 `assets/HuaweiVRGlass-armv7.apk`，build-client-android job 改为校验 SHA256(e5bac471) 后原样复制，不再自编译/strip。服务端与源码 job 不动。
+
+## 2026-12-12 免Steam游戏库启动：修复 \\?\ 长路径导致手柄失效
+- 用户上传《Real VR Fishing 手柄输入问题排查报告》：游戏能进、手柄识别但摇杆/按键全无效，Player.log 225MB。根因=action manifest 未注册，SteamVR 判 legacy input，动作句柄全 InvalidHandle。触发：便携版 SteamVR 以 \\?\ 前缀路径启动 → 清单路径变成 //?/C:/... → SetActionManifestPath 返回 4。房间范围不是解药。
+- 用户方向：免 Steam（游戏库 vrmanifest 注册+直接启动），不依赖 Steam 客户端/快捷方式。
+- 代码修复 `alvr/dashboard/src/game_library.rs`：新增 `strip_verbatim_prefix()`，把 Windows canonicalize() 产生的 `\\?\C:\...` / `\\?\UNC\...` 转成普通 `C:\...` / `\\server\share\...`；`absolute_path()` 所有返回路径都过一遍；`launch_game()` 启动 exe 也过一遍。这样写进 vrmanifest 的 binary_path/working_directory 是标准路径，action manifest 能正常注册。
+- 加了 3 个单元测试（drive/UNC/普通路径），本地 cargo test -p alvr_dashboard game_library 8 项全绿。
