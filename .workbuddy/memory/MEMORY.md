@@ -77,3 +77,9 @@
 - 改动：`build_native.sh` 去掉 llvm-strip（保留完整 so，尊重"别优化大小"）；`build-client-android` job 改回自编译 + 打包，并在编译后 `strings | grep "xrBeginFrame failed"` 确认逻辑进了 so。仍只打 armeabi-v7a、不合并 hvrversioncheck.aar（保持闪退修复）。
 - assets/HuaweiVRGlass-armv7.apk（原版 19MB）保留作备用基线，但不再是默认产物。
 - 风险：MEMORY 既有结论"自编译 so 与华为 fork 不等价，实测首帧被拒/闪退"；这段重试逻辑正是当时为此加的，能否真正可用需实测。
+
+## 2026-12-12 复现 tag1.0 orig-native APK（客户端最终方案）
+- 用户问"tag1.0的apk可以编译吗"，确认：tag 1.0 是 SteamVR 离线包的 tag（commit dfd532a0），内含 `HuaweiVRGlass-ALVR-Android-v20.14.1-orig-native.apk`（SHA256 e5bac471...06be3b，19MB）。它是"原版 so + dex 重新打包"，不是源码编译产物。
+- 关键证据：该 APK 内部 classes.dex(f6b3d981)、libalvr_client_openxr.so(80068d91，原版8-15，67.5MB not stripped)、libxr_loader.so(7d2cd6d4) 三项与纯原版 orig.apk(ea8ea7df) 完全一致，仅重新签名/时间戳不同 → 功能与原版等价，可用。
+- 该 so 不含首帧重试/房间边界/3DoF（这些只在 fork 自编译 so 里；自编译 so 实测进VR闪退/首帧被拒）。
+- 最终决策：客户端用 tag1.0 的 orig-native APK 作为内置资产 `assets/HuaweiVRGlass-armv7.apk`，build-client-android job 改为校验 SHA256(e5bac471) 后原样复制，不再自编译/strip。服务端与源码 job 不动。

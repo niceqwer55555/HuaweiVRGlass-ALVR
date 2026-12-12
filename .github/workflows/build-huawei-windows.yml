@@ -5,7 +5,7 @@ name: Build Huawei VR Glass ALVR
 #
 # 产物：
 #   - Windows 串流服务端（--gpl 内置 x264 软编 + NVENC 修复 + 华为配置脚本）
-#   - Android 华为魔改客户端（源码自编译 ARMv7 so，含首帧重试修复，不 strip 裁剪）
+#   - Android 华为魔改客户端（内置 tag1.0 orig-native 原版可用 APK，不再自编译/裁剪）
 #   - 源代码压缩包（git archive，文件名带 tag）
 #
 # 触发：
@@ -265,62 +265,34 @@ jobs:
           path: ${{ steps.stage.outputs.zip }}
           if-no-files-found: error
 
-  # ── 客户端：华为魔改 Android APK（可选，依赖私有 SDK）─────────────────────
-  # 私有 SDK 二进制放私有 Release，用 SDK_PAT 下载（Secret 放不下 MB 级文件）。
-  # 未配置 secrets.SDK_PAT 时本 job 自动跳过，不影响服务端发布。
-  # ── 客户端：华为魔改 Android APK ───────────────────────────────────────────
-  # 从源码自编译 ARMv7 so，使首帧 xrBeginFrame 失败重试等修复生效。
-  # 注意：build_native.sh 已停用 strip 裁剪，保留完整 so；仍只打 armeabi-v7a、
-  # 不合并 hvrversioncheck.aar（这两项是导致进 VR 闪退的已知坑，保持修复）。
+  # ── 客户端：华为魔改 Android APK（原版可用包）───────────────────────────────
+  # 【重要】客户端不再从源码自编译 —— 自编译 so 与华为 fork 不等价，实测进 VR
+  # 首帧被拒/闪退/无双目。唯一可用客户端 = tag 1.0 的 orig-native APK（原版
+  # 8-15 so SHA256 80068d91...02bd8 + dex 重新打包，仅 armeabi-v7a），已作为
+  # 二进制资产内置在 assets/HuaweiVRGlass-armv7.apk（SHA256 e5bac471...06be3b）。
+  # 本 job 只校验 SHA256 后原样复制上传，不再跑 NDK/cargo/strip。
   # continue-on-error：客户端失败不阻断服务端发布。
   build-client-android:
-    name: 客户端 (Android, 自编译 so/含首帧重试)
+    name: 客户端 (Android, 原版可用 APK)
     runs-on: ubuntu-24.04
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4
-        with:
-          submodules: true
 
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      - uses: android-actions/setup-android@v3
-        with:
-          packages: platform-tools
-          log-accepted-android-sdk-licenses: true
-
-      - name: 安装 Android SDK / NDK
-        run: |
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager --install "platforms;android-34" "build-tools;34.0.0" "ndk;25.2.9519653"
-          echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/25.2.9519653" >> "$GITHUB_ENV"
-
-      - uses: dtolnay/rust-toolchain@1.82.0
-        with:
-          targets: armv7-linux-androideabi
-
-      - name: 安装 Python 依赖
-        run: pip3 install --break-system-packages requests
-
-      # 重建被 .gitignore 排除的占位 crate（含 openxrs-huawei，cargo 解析需要）
-      - name: 重建占位依赖 crate（含 openxrs）
-        run: python3 scripts/huawei/prepare_placeholder_crates.py --include-openxrs
-
-      - name: 编译 ARMv7 原生库（含首帧重试，不 strip）
-        run: |
-          bash alvr/client_openxr/scripts/build_native.sh
-          echo "=== 确认 so 含首帧重试逻辑字符串 ==="
-          strings target/armv7-linux-androideabi/release/libalvr_client_openxr.so \
-            | grep -F "xrBeginFrame failed" || { echo "::error title=首帧重试逻辑缺失::so 中未找到 xrBeginFrame failed 字符串"; exit 1; }
-
-      - name: 打包华为框架 APK
+      - name: 校验并复制原版可用 APK
         id: apk
         run: |
-          bash alvr/client_openxr/scripts/build_linux.sh
-          echo "apk=alvr/client_openxr/build/HuaweiVRGlass-armv7.apk" >> "$GITHUB_OUTPUT"
+          set -e
+          SRC="assets/HuaweiVRGlass-armv7.apk"
+          [ -f "$SRC" ] || { echo "缺内置 APK: $SRC"; exit 1; }
+          EXPECT="e5bac471c97c13b3bac597031e0aa1fa99840a6cd56d221f796291b87106be3b"
+          ACTUAL="$(sha256sum "$SRC" | awk '{print $1}')"
+          echo "内置原版 APK SHA256=$ACTUAL"
+          [ "$ACTUAL" = "$EXPECT" ] || { echo "::error title=原版APK校验失败::期望 $EXPECT，实际 $ACTUAL"; exit 1; }
+          OUT="HuaweiVRGlass-armv7.apk"
+          cp "$SRC" "$OUT"
+          ls -lh "$OUT"
+          echo "apk=$OUT" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v4
         with:
