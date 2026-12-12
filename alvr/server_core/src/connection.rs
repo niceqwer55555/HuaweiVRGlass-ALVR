@@ -1152,9 +1152,14 @@ fn connection_pipeline(
     let control_sender = Arc::new(Mutex::new(control_sender));
 
     let real_time_update_thread = thread::spawn({
+        let ctx = Arc::clone(&ctx);
         let control_sender = Arc::clone(&control_sender);
         let client_hostname = client_hostname.clone();
         move || {
+            let mut last_playspace_version = None;
+            let mut last_recenter_origin = (Vec3::ZERO, Quat::IDENTITY);
+            let mut playspace_sent = false;
+
             while is_streaming(&client_hostname) {
                 let config = {
                     let session_manager_lock = SESSION_MANAGER.read();
@@ -1165,6 +1170,57 @@ fn connection_pipeline(
 
                 if let Ok(config) = config.encode() {
                     control_sender.lock().send(&config).ok();
+                }
+
+                // Forward SteamVR room bounds to the headset so its visible boundary matches the
+                // room setup configured in SteamVR.
+                if crate::steamvr_chaperone_sync_enabled() {
+                    if let Some((version, points)) = crate::steamvr_chaperone_bounds() {
+                        // SteamVR bounds live in the SteamVR tracking space; transform them into
+                        // the client's reference space before drawing them.
+                        let (recenter_origin, points) = {
+                            let tracking_manager = ctx.tracking_manager.read();
+                            let origin = tracking_manager.unrecenter_pose(Pose::default());
+                            let points = points
+                                .into_iter()
+                                .map(|point| {
+                                    let pose = Pose {
+                                        position: Vec3::new(point.x, 0.0, point.y),
+                                        orientation: Quat::IDENTITY,
+                                    };
+                                    let pose = tracking_manager.unrecenter_pose(pose);
+
+                                    Vec2::new(pose.position.x, pose.position.z)
+                                })
+                                .collect();
+
+                            ((origin.position, origin.orientation), points)
+                        };
+
+                        // Recentering changes the mapping into the client's reference space even
+                        // when the boundary itself did not change.
+                        if last_playspace_version != Some(version)
+                            || last_recenter_origin != recenter_origin
+                        {
+                            control_sender
+                                .lock()
+                                .send(&ServerControlPacket::PlayspaceBounds(points))
+                                .ok();
+
+                            last_playspace_version = Some(version);
+                            last_recenter_origin = recenter_origin;
+                            playspace_sent = true;
+                        }
+                    }
+                } else if playspace_sent {
+                    // The setting was turned off mid-stream: clear the overlay on the headset.
+                    control_sender
+                        .lock()
+                        .send(&ServerControlPacket::PlayspaceBounds(Vec::new()))
+                        .ok();
+
+                    last_playspace_version = None;
+                    playspace_sent = false;
                 }
 
                 thread::sleep(REAL_TIME_UPDATE_INTERVAL);
@@ -1248,18 +1304,24 @@ fn connection_pipeline(
                                 config.rotation_recentering_mode,
                             );
 
-                            let area = packet.unwrap_or(Vec2::new(2.0, 2.0));
-                            let wh = area.x * area.y;
-                            if wh.is_finite() && wh > 0.0 {
-                                info!("Received new playspace with size: {}", area);
-                                ctx.events_sender
-                                    .send(ServerCoreEvent::PlayspaceSync(area))
-                                    .ok();
+                            // When syncing the other way around, keep the user's SteamVR room
+                            // setup untouched and let the headset follow the SteamVR bounds.
+                            if config.sync_steamvr_chaperone {
+                                info!("Ignoring headset playspace: SteamVR room bounds are the source of truth");
                             } else {
-                                warn!("Received invalid playspace size: {}", area);
-                                ctx.events_sender
-                                    .send(ServerCoreEvent::PlayspaceSync(Vec2::new(2.0, 2.0)))
-                                    .ok();
+                                let area = packet.unwrap_or(Vec2::new(2.0, 2.0));
+                                let wh = area.x * area.y;
+                                if wh.is_finite() && wh > 0.0 {
+                                    info!("Received new playspace with size: {}", area);
+                                    ctx.events_sender
+                                        .send(ServerCoreEvent::PlayspaceSync(area))
+                                        .ok();
+                                } else {
+                                    warn!("Received invalid playspace size: {}", area);
+                                    ctx.events_sender
+                                        .send(ServerCoreEvent::PlayspaceSync(Vec2::new(2.0, 2.0)))
+                                        .ok();
+                                }
                             }
                         }
                     }

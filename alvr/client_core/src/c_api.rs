@@ -381,6 +381,8 @@ pub extern "C" fn alvr_poll_event(out_event: *mut AlvrEvent) -> bool {
                     }
                 }
                 ClientCoreEvent::RealTimeConfig(_) => AlvrEvent::RealTimeConfig {},
+                // Not exposed through the C API; the OpenXR client consumes it directly.
+                ClientCoreEvent::PlayspaceBounds(_) => return false,
             };
 
             unsafe { *out_event = event };

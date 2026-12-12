@@ -18,6 +18,7 @@ use crate::connection::VideoPacket;
 use alvr_common::{
     dbg_server_core, error,
     glam::Vec2,
+    info,
     once_cell::sync::Lazy,
     parking_lot::{Mutex, RwLock},
     settings_schema::Switch,
@@ -72,6 +73,53 @@ pub fn steamvr_threedof_eye_height() -> Option<f32> {
         0 => Some(1.2), // seated
         1 => Some(1.6), // standing
         _ => None,
+    }
+}
+
+// Latest SteamVR chaperone collision bounds, polled by the OpenVR layer and forwarded to the
+// headset so both play areas match. The version is bumped on change so the connection thread only
+// sends the polygon when it actually changed.
+static STEAMVR_CHAPERONE_BOUNDS: Lazy<RwLock<(u64, Vec<Vec2>)>> =
+    Lazy::new(|| RwLock::new((0, Vec::new())));
+
+/// Whether the session asks for SteamVR room bounds to be mirrored to the headset.
+pub fn steamvr_chaperone_sync_enabled() -> bool {
+    SESSION_MANAGER
+        .read()
+        .settings()
+        .headset
+        .sync_steamvr_chaperone
+}
+
+/// Store the newest SteamVR room boundary. Points are (x, z) pairs; consecutive pairs form one
+/// floor segment.
+pub fn set_steamvr_chaperone_bounds(points: Vec<Vec2>) {
+    if points.len() < 2 || points.len() % 2 != 0 || !points.iter().all(|p| p.is_finite()) {
+        return;
+    }
+
+    let mut lock = STEAMVR_CHAPERONE_BOUNDS.write();
+    if lock.1.len() == points.len() && lock.1.iter().zip(&points).all(|(a, b)| a == b) {
+        return;
+    }
+
+    lock.0 = lock.0.wrapping_add(1);
+    lock.1 = points;
+
+    info!(
+        "SteamVR room bounds updated: {} points",
+        lock.1.len()
+    );
+}
+
+/// Returns the version and points of the latest SteamVR room boundary, or None if the room setup
+/// has no usable bounds yet.
+pub fn steamvr_chaperone_bounds() -> Option<(u64, Vec<Vec2>)> {
+    let lock = STEAMVR_CHAPERONE_BOUNDS.read();
+    if lock.0 == 0 || lock.1.len() < 2 {
+        None
+    } else {
+        Some((lock.0, lock.1.clone()))
     }
 }
 

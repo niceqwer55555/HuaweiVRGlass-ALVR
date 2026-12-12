@@ -211,6 +211,9 @@ pub enum ServerControlPacket {
     DecoderConfig(DecoderInitializationConfig),
     Restarting,
     KeepAlive,
+    // SteamVR chaperone collision bounds as a closed polygon on the floor (x, z), in meters and
+    // relative to the standing tracking space origin.
+    PlayspaceBounds(Vec<Vec2>),
     ServerPredictionAverage(Duration), // todo: remove
     Reserved(String),
     ReservedBuffer(Vec<u8>),

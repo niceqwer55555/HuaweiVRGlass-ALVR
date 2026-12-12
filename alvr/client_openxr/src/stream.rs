@@ -109,6 +109,8 @@ pub struct StreamContext {
     huawei_swapchain_trace: Cell<u8>,
     decoder: Option<(VideoDecoderConfig, VideoDecoderSource)>,
     use_custom_reprojection: bool,
+    // SteamVR room boundary as (x, z) segment endpoints, in the stage space.
+    playspace_bounds: Vec<Vec2>,
 }
 
 #[derive(Default)]
@@ -292,11 +294,16 @@ impl StreamContext {
             huawei_swapchain_trace: Cell::new(0),
             decoder: None,
             use_custom_reprojection: platform.is_yvr(),
+            playspace_bounds: Vec::new(),
         };
 
         this.update_reference_space();
 
         this
+    }
+
+    pub fn update_playspace_bounds(&mut self, points: Vec<Vec2>) {
+        self.playspace_bounds = points;
     }
 
     pub fn uses_passthrough(&self) -> bool {
@@ -573,7 +580,13 @@ impl StreamContext {
                         self.huawei_swapchain_trace
                             .set(self.huawei_swapchain_trace.get() | 0x04);
                     }
-                    unsafe { renderer.render_view(buffer_ptr, eye) };
+                    let guardian = (!self.playspace_bounds.is_empty()).then(|| {
+                        alvr_graphics::GuardianView {
+                            view_params: output_view_params[eye],
+                            segments: &self.playspace_bounds,
+                        }
+                    });
+                    unsafe { renderer.render_view(buffer_ptr, eye, guardian.as_ref()) };
                     self.swapchains[eye].release_image().unwrap();
                 }
             }

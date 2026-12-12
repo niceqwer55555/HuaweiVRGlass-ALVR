@@ -56,6 +56,8 @@ pub enum ClientCoreEvent {
         config_nal: Vec<u8>,
     },
     RealTimeConfig(RealTimeConfig),
+    // SteamVR chaperone collision bounds as a closed floor polygon (x, z), in meters.
+    PlayspaceBounds(Vec<Vec2>),
 }
 
 // Note: this struct may change without breaking network protocol changes

@@ -179,6 +179,12 @@ impl TrackingManager {
         self.inverse_recentering_origin * pose
     }
 
+    // Inverse of recenter_pose: maps a pose from the SteamVR space back into the client's
+    // reference space. Used to draw SteamVR content (such as the room boundary) in the headset.
+    pub fn unrecenter_pose(&self, pose: Pose) -> Pose {
+        self.inverse_recentering_origin.inverse() * pose
+    }
+
     pub fn recenter_motion(&self, motion: DeviceMotion) -> DeviceMotion {
         self.inverse_recentering_origin * motion
     }

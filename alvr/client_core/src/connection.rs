@@ -549,6 +549,11 @@ fn connection_pipeline(
                                 .push_back(ClientCoreEvent::RealTimeConfig(config));
                         }
                     }
+                    Ok(ServerControlPacket::PlayspaceBounds(points)) => {
+                        event_queue
+                            .lock()
+                            .push_back(ClientCoreEvent::PlayspaceBounds(points));
+                    }
                     Ok(_) => (),
                     Err(ConnectionError::TryAgain(_)) => {
                         if Instant::now() > disconnection_deadline {

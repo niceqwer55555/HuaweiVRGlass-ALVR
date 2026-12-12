@@ -782,6 +782,15 @@ fn entry_point_with_window(_huawei_native_window: Option<*mut c_void>) {
                             stream.maybe_initialize_decoder(codec, config_nal);
                         }
                     }
+                    ClientCoreEvent::PlayspaceBounds(points) => {
+                        diag::log(&format!(
+                            "SteamVR room bounds: {} points",
+                            points.len()
+                        ));
+                        if let Some(stream) = &mut stream_context {
+                            stream.update_playspace_bounds(points);
+                        }
+                    }
                     ClientCoreEvent::RealTimeConfig(config) => {
                         if config.passthrough.is_some() && passthrough_layer.is_none() {
                             passthrough_layer = PassthroughLayer::new(&xr_session, platform).ok();

@@ -1413,6 +1413,15 @@ Tilted: the world gets tilted when long pressing the oculus button. This is usef
     #[schema(flag = "steamvr-restart")]
     pub tracking_ref_only: bool,
 
+    #[schema(strings(
+        display_name = "SteamVR room bounds to headset",
+        help = r#"把 SteamVR 房间设置（Chaperone 碰撞边界）反向同步到眼镜，并在画面中绘制地面边界线。
+开启时不再用眼镜端的房间矩形覆盖 SteamVR 房间设置，也不会隐藏 SteamVR 的边界。
+关闭时恢复旧行为：把眼镜端上报的房间矩形写入 SteamVR 并隐藏 SteamVR 边界。"#
+    ))]
+    #[schema(flag = "real-time")]
+    pub sync_steamvr_chaperone: bool,
+
     #[schema(flag = "steamvr-restart")]
     pub enable_vive_tracker_proxy: bool,
 
@@ -2031,6 +2040,7 @@ pub fn session_settings_default() -> SettingsDefault {
             },
             extra_openvr_props: default_custom_openvr_props.clone(),
             tracking_ref_only: false,
+            sync_steamvr_chaperone: true,
             enable_vive_tracker_proxy: false,
             face_tracking: SwitchDefault {
                 enabled: false,

@@ -4,13 +4,54 @@ use super::{
     staging::create_program,
     GraphicsContext, ImportedHardwareBuffer, GL_TEXTURE_EXTERNAL_OES,
 };
-use alvr_common::{glam::UVec2, info};
+use alvr_common::{
+    glam::{Mat4, UVec2, Vec2, Vec4},
+    info, ViewParams,
+};
 use glow::{self as gl, HasContext};
 use std::{
     cell::{Cell, RefCell},
     ffi::c_void,
     rc::Rc,
 };
+
+/// Floor boundary to draw on top of the streamed image, expressed in the same reference space as
+/// the submitted projection layer. Points are (x, z) pairs; consecutive pairs form one segment.
+pub struct GuardianView<'a> {
+    pub view_params: ViewParams,
+    pub segments: &'a [Vec2],
+}
+
+fn guardian_view_proj(view_params: &ViewParams) -> Mat4 {
+    const NEAR: f32 = 0.05;
+    const FAR: f32 = 200.0;
+
+    let tanl = view_params.fov.left.tan();
+    let tanr = view_params.fov.right.tan();
+    let tanu = view_params.fov.up.tan();
+    let tand = view_params.fov.down.tan();
+
+    let a = 2.0 / (tanr - tanl);
+    let b = 2.0 / (tanu - tand);
+    let c = (tanr + tanl) / (tanr - tanl);
+    let d = (tanu + tand) / (tanu - tand);
+
+    // OpenGL clip space conventions (y up, depth in [-1, 1]). This runs on the OpenGL ES path, so
+    // it must not reuse the wgpu projection helper.
+    let proj = Mat4::from_cols(
+        Vec4::new(a, 0.0, 0.0, 0.0),
+        Vec4::new(0.0, b, 0.0, 0.0),
+        Vec4::new(c, d, -(FAR + NEAR) / (FAR - NEAR), -1.0),
+        Vec4::new(0.0, 0.0, -2.0 * FAR * NEAR / (FAR - NEAR), 0.0),
+    );
+
+    let eye = Mat4::from_rotation_translation(
+        view_params.pose.orientation,
+        view_params.pose.position,
+    );
+
+    proj * eye.inverse()
+}
 
 struct HuaweiLobbyResources {
     program: gl::Program,
@@ -163,6 +204,13 @@ struct HuaweiStreamResources {
     surface_texture: gl::Texture,
 }
 
+struct HuaweiGuardianResources {
+    program: gl::Program,
+    view_proj_uloc: gl::UniformLocation,
+    vao: gl::VertexArray,
+    vbo: gl::Buffer,
+}
+
 /// Stream renderer for Huawei's legacy framebuffer-on-acquire path.
 ///
 /// GL resources are created lazily after `xrAcquireSwapchainImage` because that is when HVRSDK
@@ -173,6 +221,7 @@ pub struct HuaweiStreamRenderer {
     view_resolution: UVec2,
     fix_limited_range: bool,
     resources: std::cell::RefCell<Option<HuaweiStreamResources>>,
+    guardian_resources: RefCell<Option<HuaweiGuardianResources>>,
     imported_frame: std::cell::RefCell<Option<ImportedHardwareBuffer>>,
     entered_eyes: Cell<u8>,
     gl_ready_eyes: Cell<u8>,
@@ -190,6 +239,7 @@ impl HuaweiStreamRenderer {
             view_resolution,
             fix_limited_range,
             resources: std::cell::RefCell::new(None),
+            guardian_resources: RefCell::new(None),
             imported_frame: std::cell::RefCell::new(None),
             entered_eyes: Cell::new(0),
             gl_ready_eyes: Cell::new(0),
@@ -229,10 +279,101 @@ impl HuaweiStreamRenderer {
         }
     }
 
+    fn ensure_guardian_resources(&self) {
+        if self.guardian_resources.borrow().is_some() {
+            return;
+        }
+
+        let gl = &self.context.gl_context;
+        let program = create_program(
+            gl,
+            include_str!("../resources/huawei_guardian_vertex.glsl"),
+            include_str!("../resources/huawei_guardian_fragment.glsl"),
+        );
+
+        unsafe {
+            let view_proj_uloc = ck!(gl.get_uniform_location(program, "view_proj")).unwrap();
+            let vao = ck!(gl.create_vertex_array().unwrap());
+            let vbo = ck!(gl.create_buffer().unwrap());
+
+            self.guardian_resources
+                .replace(Some(HuaweiGuardianResources {
+                    program,
+                    view_proj_uloc,
+                    vao,
+                    vbo,
+                }));
+        }
+    }
+
+    fn render_guardian(&self, guardian: &GuardianView<'_>) {
+        if guardian.segments.len() < 2 {
+            return;
+        }
+
+        // Slightly above the floor so the line is not lost in content lying exactly at y = 0.
+        const LINE_HEIGHT: f32 = 0.01;
+
+        let mut vertices = Vec::with_capacity(guardian.segments.len() * 3);
+        for pair in guardian.segments.chunks_exact(2) {
+            vertices.extend_from_slice(&[pair[0].x, LINE_HEIGHT, pair[0].y]);
+            vertices.extend_from_slice(&[pair[1].x, LINE_HEIGHT, pair[1].y]);
+        }
+
+        if vertices.len() < 6 {
+            return;
+        }
+
+        self.ensure_guardian_resources();
+        let guardian_resources = self.guardian_resources.borrow();
+        let Some(resources) = guardian_resources.as_ref() else {
+            return;
+        };
+
+        let view_proj = guardian_view_proj(&guardian.view_params).to_cols_array();
+        let gl = &self.context.gl_context;
+        let vertex_bytes = unsafe {
+            std::slice::from_raw_parts(
+                vertices.as_ptr() as *const u8,
+                vertices.len() * std::mem::size_of::<f32>(),
+            )
+        };
+
+        unsafe {
+            ck!(gl.enable(gl::BLEND));
+            ck!(gl.blend_func(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA));
+            ck!(gl.use_program(Some(resources.program)));
+            ck!(gl.bind_vertex_array(Some(resources.vao)));
+            ck!(gl.bind_buffer(gl::ARRAY_BUFFER, Some(resources.vbo)));
+            ck!(gl.buffer_data_u8_slice(gl::ARRAY_BUFFER, vertex_bytes, gl::DYNAMIC_DRAW));
+            ck!(gl.enable_vertex_attrib_array(0));
+            ck!(gl.vertex_attrib_pointer_f32(0, 3, gl::FLOAT, false, 0, 0));
+            ck!(gl.uniform_matrix_4_f32_slice(
+                Some(&resources.view_proj_uloc),
+                false,
+                &view_proj,
+            ));
+            ck!(gl.draw_arrays(
+                gl::LINES,
+                0,
+                (vertices.len() / 3) as i32,
+            ));
+            ck!(gl.disable_vertex_attrib_array(0));
+            ck!(gl.bind_buffer(gl::ARRAY_BUFFER, None));
+            ck!(gl.bind_vertex_array(None));
+            ck!(gl.disable(gl::BLEND));
+        }
+    }
+
     /// # Safety
     /// `hardware_buffer` must be null or point to a valid `AHardwareBuffer` owned by the decoder.
     /// The caller must invoke this only after acquiring and waiting for the corresponding eye.
-    pub unsafe fn render_view(&self, hardware_buffer: *mut c_void, eye: usize) {
+    pub unsafe fn render_view(
+        &self,
+        hardware_buffer: *mut c_void,
+        eye: usize,
+        guardian: Option<&GuardianView<'_>>,
+    ) {
         let eye_bit = 1_u8 << eye;
         if self.entered_eyes.get() & eye_bit == 0 {
             info!(
@@ -295,6 +436,10 @@ impl HuaweiStreamRenderer {
             ck!(gl.bind_sampler(0, None));
             ck!(gl.uniform_1_i32(Some(&resources.view_idx_uloc), eye as i32));
             ck!(gl.draw_arrays(gl::TRIANGLE_STRIP, 0, 4));
+        }
+
+        if let Some(guardian) = guardian {
+            self.render_guardian(guardian);
         }
 
         gl.flush();

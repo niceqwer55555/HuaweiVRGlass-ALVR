@@ -15,8 +15,9 @@ mod bindings {
 use bindings::*;
 
 use alvr_common::{
-    error, info, once_cell::sync::Lazy, parking_lot::RwLock, settings_schema::Switch, warn,
-    BUTTON_INFO, HAND_LEFT_ID, HAND_RIGHT_ID, HAND_TRACKER_LEFT_ID, HAND_TRACKER_RIGHT_ID, HEAD_ID,
+    error, glam::Vec2, info, once_cell::sync::Lazy, parking_lot::RwLock, settings_schema::Switch,
+    warn, BUTTON_INFO, HAND_LEFT_ID, HAND_RIGHT_ID, HAND_TRACKER_LEFT_ID, HAND_TRACKER_RIGHT_ID,
+    HEAD_ID,
 };
 use alvr_filesystem as afs;
 use alvr_packets::{ButtonValue, Haptics};
@@ -70,7 +71,31 @@ fn event_loop(events_receiver: mpsc::Receiver<ServerCoreEvent>) {
         }
 
         let mut last_resync = Instant::now();
+        let mut next_chaperone_poll = Instant::now();
         loop {
+            // Mirror the SteamVR room boundary to the headset. Reading OpenVR data is cheap enough
+            // at 1 Hz and the packet is only sent when the boundary actually changed.
+            if Instant::now() >= next_chaperone_poll {
+                next_chaperone_poll = Instant::now() + Duration::from_secs(1);
+
+                if SERVER_CORE_CONTEXT.read().is_some()
+                    && alvr_server_core::steamvr_chaperone_sync_enabled()
+                {
+                    let mut buffer = [0.0_f32; 512];
+                    let point_count = unsafe {
+                        GetChaperoneBounds(buffer.as_mut_ptr(), (buffer.len() / 2) as u32) as usize
+                    };
+
+                    if point_count >= 2 {
+                        let points = buffer[..point_count * 2]
+                            .chunks_exact(2)
+                            .map(|pair| Vec2::new(pair[0], pair[1]))
+                            .collect::<Vec<_>>();
+                        alvr_server_core::set_steamvr_chaperone_bounds(points);
+                    }
+                }
+            }
+
             let event = match events_receiver.recv_timeout(Duration::from_millis(5)) {
                 Ok(event) => event,
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
@@ -313,7 +338,7 @@ extern "C" fn driver_ready_idle(set_default_chap: bool) {
     thread::spawn(move || {
         unsafe { InitOpenvrClient() };
 
-        if set_default_chap {
+        if set_default_chap && !alvr_server_core::steamvr_chaperone_sync_enabled() {
             // call this when inside a new thread. Calling this on the parent thread will crash SteamVR
             unsafe {
                 SetChaperoneArea(2.0, 2.0);

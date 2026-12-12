@@ -272,7 +272,9 @@ fn client_thread(
 
                     window_output.decoder_codec = Some(codec);
                 }
-                ClientCoreEvent::Haptics { .. } | ClientCoreEvent::RealTimeConfig(_) => (),
+                ClientCoreEvent::Haptics { .. }
+                | ClientCoreEvent::RealTimeConfig(_)
+                | ClientCoreEvent::PlayspaceBounds(_) => (),
             }
 
             output_sender.send(window_output.clone()).ok();

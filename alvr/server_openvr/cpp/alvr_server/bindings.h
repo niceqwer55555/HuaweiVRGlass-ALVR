@@ -164,6 +164,9 @@ extern "C" void ShutdownOpenvrClient();
 extern "C" void SetChaperoneArea(float areaWidth, float areaHeight);
 // SteamVR tracking universe: 0 = seated, 1 = standing, -1 = unavailable.
 extern "C" int GetAlvrTrackingSpace();
+// Reads the SteamVR room boundary as floor line segments. Points are written as (x, z) pairs in
+// meters, in the standing tracking space. Returns the number of points written (segments = count/2).
+extern "C" unsigned int GetChaperoneBounds(float* outPoints, unsigned int maxPoints);
 
 extern "C" void CaptureFrame();
 
