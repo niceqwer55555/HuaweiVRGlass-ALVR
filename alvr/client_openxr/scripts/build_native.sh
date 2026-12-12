@@ -35,4 +35,6 @@ env "CC_armv7-linux-androideabi=$CC" "CXX_armv7-linux-androideabi=$CXX" "AR_armv
 # release 产物仍带 debuginfo；不进 APK 符号表，直接裁掉（71MB -> ~6MB）
 "$TC/bin/llvm-strip" --strip-unneeded "$SRC/target/armv7-linux-androideabi/release/libalvr_client_openxr.so"
 
-# 仅打包 ARMv7：华为 VR Glass 为 32 位设备，不构建 arm64-v8a 以减小 APK 体积。
+# 不再构建 arm64-v8a：可用原版 APK 只有 armeabi-v7a，arm64 手机会自动回落到 32 位库。
+# 本地重编的 aarch64 客户端未被华为运行时验证，打入 APK 后会被优先加载并导致进 VR 闪退；
+# 需要恢复时请直接换回作者发布的原版 .so，而不是重新编译一份。

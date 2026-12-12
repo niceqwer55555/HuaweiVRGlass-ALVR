@@ -9,7 +9,11 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 
 if ([string]::IsNullOrWhiteSpace($SdkRoot)) {
-    $SdkRoot = Join-Path $repoRoot '..\sdk\hvrsdk-openxr-3.5.0.79'
+    # SDK 优先按仓库内 sdk\ 解析，兼容旧布局（仓库同级目录）。
+    $SdkRoot = Join-Path $repoRoot 'sdk\hvrsdk-openxr-3.5.0.79'
+    if (-not (Test-Path -LiteralPath $SdkRoot -PathType Container)) {
+        $SdkRoot = Join-Path $repoRoot '..\sdk\hvrsdk-openxr-3.5.0.79'
+    }
 }
 $SdkRoot = (Resolve-Path -LiteralPath $SdkRoot).Path
 
@@ -57,3 +61,10 @@ foreach ($runtimeFile in $runtimeFiles) {
     Write-Host "已准备$($runtimeFile.Label)：$destination"
     Write-Host "SHA-256：$actualHash"
 }
+
+# 链接名：client_openxr 的 openxr-sys 以 -lopenxr_loader 链接，需要同名文件；
+# 华为 loader 自带 SONAME=libxr_loader.so，因此最终 NEEDED 仍是 libxr_loader.so，
+# 与可用原版 .so 一致（打包时再以 libxr_loader.so 放进 APK）。
+$linkName = Join-Path $runtimeDirectory 'libopenxr_loader.so'
+Copy-Item -LiteralPath (Join-Path $runtimeDirectory 'libopenxr_loader_huawei.so') -Destination $linkName -Force
+Write-Host "已准备链接用加载器：$linkName"

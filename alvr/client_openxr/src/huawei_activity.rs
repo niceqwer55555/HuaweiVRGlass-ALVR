@@ -82,8 +82,10 @@ pub extern "system" fn Java_com_lht_huaweivr_alvr_HuaweiVrActivity_nativeStart(
 ) {
     alvr_client_core::init_logging();
     info!("[HVR-DIAG] Huawei Java Activity JNI entry entered");
+    crate::diag::log("nativeStart entered");
     if let Err(error) = start(&env, &activity, &surface) {
         error!("[HVR-DIAG] Huawei Java Activity startup failed: {error}");
+        crate::diag::log(&format!("nativeStart start() failed: {error}"));
     }
 }
 

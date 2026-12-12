@@ -44,7 +44,18 @@ foreach ($requiredFile in @($NativeLibrary, $LoaderLibrary, $BridgeJar, $PromptA
 }
 
 $buildTools = Join-Path $AndroidSdk 'build-tools\34.0.0'
+# 优先 android-34；SDK 里没装该平台时退回最新可用平台，避免构建因本地平台差异中断。
 $androidJar = Join-Path $AndroidSdk 'platforms\android-34\android.jar'
+if (-not (Test-Path -LiteralPath $androidJar -PathType Leaf)) {
+    $androidJar = Get-ChildItem -LiteralPath (Join-Path $AndroidSdk 'platforms') -Directory -Filter 'android-*' |
+        Sort-Object { [int]($_.Name -replace '^android-', '') } -Descending |
+        ForEach-Object { Join-Path $_.FullName 'android.jar' } |
+        Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
+        Select-Object -First 1
+}
+if (-not $androidJar) {
+    throw "Android SDK 中找不到任何 android.jar：$AndroidSdk\platforms"
+}
 $manifest = Join-Path $clientRoot 'android_huawei\AndroidManifest.xml'
 $huaweiAssets = Join-Path $clientRoot 'android_huawei\assets'
 $javaSources = @(

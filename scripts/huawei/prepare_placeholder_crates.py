@@ -58,6 +58,7 @@ OPENXRS = [
         "version": "0.18.0",
         "target": DEPS_ROOT / "openxrs-huawei" / "openxr",
         "features": ["huawei-loader-linked", "huawei-openxr-1-0-3"],
+        "huawei_openxr_api_version": True,
     },
     {
         "name": "openxr-sys",
@@ -86,6 +87,31 @@ def add_empty_features(manifest: Path, features):
         )
         print(f"    注入空特性：{feat}")
     manifest.write_text(text, encoding="utf-8")
+
+
+def patch_openxr_api_version(crate_root: Path):
+    """华为运行时只接受 OpenXR 1.0.3。
+
+    官方 openxr 0.18 的 CURRENT_API_VERSION 是 1.0.31，实例创建会被运行时以
+    XR_ERROR_API_VERSION_UNSUPPORTED 拒绝，客户端随后被 VrFramework 的 VrMonitor
+    强制结束。这里给 openxr crate 的 huawei-openxr-1-0-3 特性补上真实语义。
+    """
+    lib_rs = crate_root / "src" / "lib.rs"
+    text = lib_rs.read_text(encoding="utf-8")
+    if "huawei-openxr-1-0-3" in text and "Version::new(1, 0, 3)" in text.replace(" ", ""):
+        print("    CURRENT_API_VERSION 覆盖已存在，跳过")
+        return
+
+    text = re.sub(r"\bCURRENT_API_VERSION,\s*", "", text, count=1)
+    text += """
+// 华为 VR 运行时只接受 OpenXR 1.0.3，官方 crate 默认请求 1.0.31 会被拒绝。
+#[cfg(feature = "huawei-openxr-1-0-3")]
+pub const CURRENT_API_VERSION: Version = Version::new(1, 0, 3);
+#[cfg(not(feature = "huawei-openxr-1-0-3"))]
+pub use sys::CURRENT_API_VERSION;
+"""
+    lib_rs.write_text(text, encoding="utf-8")
+    print("    已把 huawei-openxr-1-0-3 的 API 版本固定为 1.0.3")
 
 
 def restore(spec, verify_only=False):
@@ -141,6 +167,8 @@ def restore(spec, verify_only=False):
         shutil.copytree(unpacked, full_target)
 
     add_empty_features(full_target / "Cargo.toml", spec.get("features", []))
+    if spec.get("huawei_openxr_api_version"):
+        patch_openxr_api_version(full_target)
     print(f"    已就绪：{full_target}")
     return True
 

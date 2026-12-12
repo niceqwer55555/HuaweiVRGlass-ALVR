@@ -411,6 +411,9 @@ impl StreamContext {
                 }
             });
             self.decoder = Some((config, source));
+            crate::diag::log(&format!(
+                "decoder created: codec={codec:?}, hisi={use_hisi_decoder}, size={configured_frame_size:?}"
+            ));
 
             self.core_context.set_decoder_input_callback(Box::new(
                 move |timestamp, buffer| -> bool { sink.push_nal(timestamp, buffer) },
@@ -458,9 +461,10 @@ impl StreamContext {
             }
         }
 
+        crate::diag::log_frame("stream", frame_result.is_some());
+
         let (timestamp, view_params, buffer_ptr) =
-            if let Some((timestamp, buffer_ptr)) = frame_result {
-                let view_params = self.core_context.report_compositor_start(timestamp);
+            if let Some((timestamp, buffer_ptr)) = frame_result {                let view_params = self.core_context.report_compositor_start(timestamp);
 
                 self.last_good_view_params = view_params;
 

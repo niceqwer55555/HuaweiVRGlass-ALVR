@@ -55,15 +55,19 @@ cp "$SDK_HW/jni/armeabi-v7a/libxr_loader.so" "$WORK/lib/armeabi-v7a/"
 cp "$SDK_HW/libs/hvrbridge.jar" "$WORK/libs/hvrbridge.jar"
 cp "$SDK_VR/Plugins/Android/hvrbridge.jar" "$WORK/libs/hvrbridge-vrsdk.jar"
 
-# 提取两个 AAR 的 classes.jar 与资源（目录分开，避免同名覆盖）
-rm -rf "$WORK/prompt" "$WORK/version"
-mkdir -p "$WORK/prompt" "$WORK/version"
+# 只提取 hvrprompt.aar，与原版 package-huawei-activity.ps1 保持一致。
+# 不要再合并 hvrversioncheck.aar：它会带入 HVRVersionCheckActivity，
+# 该 Activity 的 onPause() 调用 finishAffinity()，实测会让整个 APK 任务在进入 VR 前被结束
+# （logcat: finishActivity reason=request-affinity）。
+rm -rf "$WORK/prompt"
+mkdir -p "$WORK/prompt"
 ( cd "$WORK/prompt" && unzip -q "$SDK_VR/Plugins/Android/hvrprompt.aar" )
-( cd "$WORK/version" && unzip -q "$SDK_VR/Plugins/Android/hvrversioncheck.aar" )
-for d in prompt version; do
-  [ -f "$WORK/$d/classes.jar" ] && unzip -q -o "$WORK/$d/classes.jar" -d "$WORK/classes"
-  [ -d "$WORK/$d/res" ] && cp -r "$WORK/$d/res/." "$WORK/res/"
-done
+if [ -f "$WORK/prompt/classes.jar" ]; then
+  unzip -q -o "$WORK/prompt/classes.jar" -d "$WORK/classes"
+fi
+if [ -d "$WORK/prompt/res" ]; then
+  cp -r "$WORK/prompt/res/." "$WORK/res/"
+fi
 
 # 应用图标（清单引用 @mipmap/ic_launcher）
 mkdir -p "$WORK/res/mipmap-xxxhdpi"
@@ -77,7 +81,6 @@ cp android_huawei/assets/vr_icon_foreground.png "$WORK/res/mipmap-xxxhdpi/ic_lau
   --java "$WORK/gen" \
   -R "$WORK/res.zip" \
   --extra-packages com.huawei.vrlab \
-  --extra-packages com.huawei.hvr \
   -A "$WORK/assets" \
   --auto-add-overlay \
   --min-sdk-version 26 --target-sdk-version 28
@@ -105,7 +108,9 @@ if [ ! -f "$NATIVE_SO" ]; then
   exit 1
 fi
 cp "$NATIVE_SO" "$WORK/lib/armeabi-v7a/libalvr_client_openxr.so"
-# 仅保留 armeabi-v7a：华为 VR Glass 为 32 位设备，不再打入 arm64-v8a 库。
+# 只打 armeabi-v7a：arm64 手机会优先加载 APK 里的 arm64 库，而本地重编的 arm64 客户端
+# 与作者验证过的 32 位 .so 不等价（实测进 VR 闪退）。没有 arm64 条目时系统会自动回落到
+# armeabi-v7a，正是可用原版 APK 的行为。
 
 # 合并 APK
 cp "$WORK/base.apk" "$WORK/final.apk"

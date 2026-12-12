@@ -13,7 +13,6 @@ use crate::{
         FULL_BODY_JOINT_RIGHT_FOOT_BALL_META, FULL_BODY_JOINT_RIGHT_LOWER_LEG_META,
     },
     huawei_input, Platform,
-    huawei_session::HuaweiTrackingDegree,
 };
 use alvr_common::{
     glam::{Quat, Vec3},
@@ -250,17 +249,9 @@ impl InteractionContext {
             }
         }
 
-        // Huawei VR Glass can run two different session types: 6DoF (with the visual tracking kit
-        // and its two tracked controllers) and 3DoF (glasses IMU only, driven by the small 3DoF
-        // remote). The session type is selected by the APK itself (see huawei_session), and the
-        // runtime only accepts bindings for the profile that matches it. Suggesting both crashes
-        // inside libvrsdk.so!hxrFindProfileForDevice while attaching the action sets, so decide
-        // here which single profile to use.
-        let huawei_tracking_degree = platform
-            .is_huawei()
-            .then(crate::huawei_session::detect_tracking_degree)
-            .flatten();
-
+        // 华为运行时只验证了 6DoF session 和
+        // "/interaction_profiles/huawei/6dof_controller" 这一套 profile；可用原版 .so 也只声明
+        // 它。3DoF profile 与动态自由度判定已移除，避免 libvrsdk.so 因 profile 注册失败崩溃。
         let controllers_profile_path = match platform {
             p if p.is_quest() => QUEST_CONTROLLER_PROFILE_PATH, // todo: create new controller profile for quest pro and 3
             Platform::PicoG3 => PICO_G3_CONTROLLER_PROFILE_PATH,
@@ -272,11 +263,7 @@ impl InteractionContext {
             p if p.is_pico() => PICO4S_CONTROLLER_PROFILE_PATH,
             p if p.is_vive() => FOCUS3_CONTROLLER_PROFILE_PATH,
             p if p.is_yvr() => YVR_CONTROLLER_PROFILE_PATH,
-            Platform::HuaweiVrGlass => match huawei_tracking_degree {
-                Some(HuaweiTrackingDegree::ThreeDof) => HUAWEI_3DOF_CONTROLLER_PROFILE_PATH,
-                // Unknown: keep binding the tracking kit profile, as before.
-                None | Some(HuaweiTrackingDegree::SixDof) => HUAWEI_CONTROLLER_PROFILE_PATH,
-            },
+            Platform::HuaweiVrGlass => HUAWEI_CONTROLLER_PROFILE_PATH,
             _ => QUEST_CONTROLLER_PROFILE_PATH,
         };
         let controllers_profile_id = alvr_common::hash_string(controllers_profile_path);
@@ -664,7 +651,7 @@ impl InteractionContext {
                     Ok(()) => {
                         accepted = true;
                         info!(
-                            "Huawei {controllers_profile_path} bound ({huawei_tracking_degree:?}, attempt {attempt_index}, {binding_count} bindings)."
+                            "Huawei {controllers_profile_path} bound (attempt {attempt_index}, {binding_count} bindings)."
                         );
                         break;
                     }

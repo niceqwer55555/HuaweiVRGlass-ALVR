@@ -42,6 +42,51 @@ use stream::StreamContext;
 #[cfg(target_os = "android")]
 static HUAWEI_EXIT_REQUESTED: AtomicBool = AtomicBool::new(false);
 
+/// 华为设备上第三方应用的 main 缓冲区日志会被系统过滤，诊断改写到 crash 缓冲区
+/// （系统不拦截），用 `adb logcat -b crash` 读取。
+pub(crate) mod diag {
+    #[cfg(target_os = "android")]
+    pub fn log(message: &str) {
+        extern "C" {
+            fn __android_log_buf_write(
+                bufid: i32,
+                prio: i32,
+                tag: *const u8,
+                text: *const u8,
+            ) -> i32;
+        }
+
+        const LOG_ID_CRASH: i32 = 4;
+        const ANDROID_LOG_ERROR: i32 = 6;
+
+        let text = std::ffi::CString::new(message.replace('\0', " ")).unwrap_or_default();
+        unsafe {
+            __android_log_buf_write(
+                LOG_ID_CRASH,
+                ANDROID_LOG_ERROR,
+                b"alvr_diag\0".as_ptr(),
+                text.as_ptr() as *const u8,
+            );
+        }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    pub fn log(_message: &str) {}
+
+    #[cfg(target_os = "android")]
+    pub fn log_frame(kind: &str, decoded: bool) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static COUNT: AtomicUsize = AtomicUsize::new(0);
+        let n = COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+        if n == 1 || n % 60 == 0 {
+            log(&format!("frame #{n} kind={kind} decoded={decoded}"));
+        }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    pub fn log_frame(_kind: &str, _decoded: bool) {}
+}
+
 #[cfg(target_os = "android")]
 fn request_huawei_exit() {
     HUAWEI_EXIT_REQUESTED.store(true, Ordering::Release);
@@ -160,14 +205,17 @@ fn create_huawei_session(
     xr::FrameStream<xr::OpenGlEs>,
 ) {
     graphics_context.make_current();
-    unsafe {
+    diag::log("create_huawei_session: EGL current, calling xrCreateSession");
+    let session = unsafe {
         xr_instance
             .create_session(
                 xr_system,
                 &graphics::huawei_session_create_info(graphics_context),
             )
             .unwrap()
-    }
+    };
+    diag::log("create_huawei_session: xrCreateSession succeeded");
+    session
 }
 
 pub fn entry_point() {
@@ -177,6 +225,24 @@ pub fn entry_point() {
 fn entry_point_with_window(_huawei_native_window: Option<*mut c_void>) {
     alvr_client_core::init_logging();
     info!("[HVR-DIAG] entered OpenXR entry point");
+
+    #[cfg(target_os = "android")]
+    {
+        use std::sync::Once;
+        static HOOK: Once = Once::new();
+        HOOK.call_once(|| {
+            let default_hook = std::panic::take_hook();
+            std::panic::set_hook(Box::new(move |info| {
+                diag::log(&format!(
+                    "PANIC at {:?}: {}",
+                    info.location().map(|l| (l.file(), l.line())),
+                    info
+                ));
+                default_hook(info);
+            }));
+        });
+        diag::log("entry_point_with_window entered");
+    }
 
     let platform = alvr_system_info::platform();
     info!("[HVR-DIAG] detected platform: {platform}");
@@ -316,9 +382,11 @@ fn entry_point_with_window(_huawei_native_window: Option<*mut c_void>) {
         Ok(instance) => instance,
         Err(error) => {
             error!("[HVR-DIAG] failed to create OpenXR instance: {error:?}");
+            diag::log(&format!("create_instance failed: {error:?}"));
             return;
         }
     };
+    diag::log("OpenXR instance created");
     info!("[HVR-DIAG] OpenXR instance created");
 
     // Huawei's official demo queries the mandatory GLES requirements before it initializes EGL.
@@ -362,6 +430,7 @@ fn entry_point_with_window(_huawei_native_window: Option<*mut c_void>) {
     } else {
         None
     };
+    diag::log("Huawei pre-session queries completed");
 
     #[cfg(target_os = "android")]
     let mut huawei_egl = platform.is_huawei().then(|| {
@@ -652,6 +721,7 @@ fn entry_point_with_window(_huawei_native_window: Option<*mut c_void>) {
                         lobby.update_hud_message(&message);
                     }
                     ClientCoreEvent::StreamingStarted(config) => {
+                        diag::log("client core: StreamingStarted");
                         let config = ParsedStreamConfig::new(&config);
 
                         let context = StreamContext::new(
@@ -670,6 +740,7 @@ fn entry_point_with_window(_huawei_native_window: Option<*mut c_void>) {
                         stream_context = Some(context);
                     }
                     ClientCoreEvent::StreamingStopped => {
+                        diag::log("client core: StreamingStopped");
                         if passthrough_layer.is_none() {
                             passthrough_layer = PassthroughLayer::new(&xr_session, platform).ok();
                         }
@@ -703,6 +774,10 @@ fn entry_point_with_window(_huawei_native_window: Option<*mut c_void>) {
                             .unwrap();
                     }
                     ClientCoreEvent::DecoderConfig { codec, config_nal } => {
+                        diag::log(&format!(
+                            "decoder config: codec={codec:?}, nal_len={}",
+                            config_nal.len()
+                        ));
                         if let Some(stream) = &mut stream_context {
                             stream.maybe_initialize_decoder(codec, config_nal);
                         }
@@ -733,7 +808,34 @@ fn entry_point_with_window(_huawei_native_window: Option<*mut c_void>) {
             let vsync_time =
                 Duration::from_nanos(frame_state.predicted_display_time.as_nanos() as _);
 
-            xr_frame_stream.begin().unwrap();
+            // 华为运行时要求在本帧 xrBeginFrame 之前完成一次 xrSyncActions（官方 demo 的顺序）。
+            // ALVR 原本在 begin 之后的 render 里才同步动作，首帧因此被运行时以
+            // ERROR_VALIDATION_FAILURE 拒绝。
+            if platform.is_huawei() {
+                let int_ctx = interaction_context.read();
+                if let Err(e) = xr_session.sync_actions(&[(&int_ctx.action_set).into()]) {
+                    diag::log(&format!("pre-begin sync_actions failed: {e}"));
+                }
+            }
+
+            // 华为运行时对首帧 xrBeginFrame 会返回一次 VALIDATION_FAILURE。若失败后直接跳过
+            // （不调用 end），下一次 xrWaitFrame 会永久阻塞，表现为“VR 模式已建立但始终没有
+            // 画面”。这里在同一帧内短暂重试，成功后继续正常渲染/提交。
+            let mut begin_result = xr_frame_stream.begin();
+            let mut begin_attempts = 1;
+            while begin_result.is_err() && begin_attempts < 20 {
+                thread::sleep(Duration::from_millis(2));
+                begin_result = xr_frame_stream.begin();
+                begin_attempts += 1;
+            }
+            if let Err(e) = begin_result {
+                diag::log(&format!(
+                    "xrBeginFrame failed after {begin_attempts} attempts: {e:?}"
+                ));
+                error!("[HVR-DIAG] xrBeginFrame failed after {begin_attempts} attempts: {e:?}");
+                thread::sleep(frame_interval);
+                continue;
+            }
 
             if !frame_state.should_render {
                 xr_frame_stream
@@ -751,6 +853,7 @@ fn entry_point_with_window(_huawei_native_window: Option<*mut c_void>) {
             let (layer, display_time) = if let Some(stream) = &mut stream_context {
                 stream.render(frame_interval, vsync_time)
             } else {
+                diag::log_frame("lobby", true);
                 (lobby.render(vsync_time), vsync_time)
             };
 
@@ -776,6 +879,7 @@ fn entry_point_with_window(_huawei_native_window: Option<*mut c_void>) {
             if let Err(e) = res {
                 let time = to_xr_time(display_time);
                 error!("End frame failed! {e}, timestamp: {display_time:?}, time: {time:?}");
+                diag::log(&format!("xrEndFrame failed: {e}"));
 
                 if !platform.is_vive() {
                     xr_frame_stream
@@ -786,6 +890,8 @@ fn entry_point_with_window(_huawei_native_window: Option<*mut c_void>) {
                         )
                         .unwrap();
                 }
+            } else {
+                diag::log_frame("present", true);
             }
         }
     }

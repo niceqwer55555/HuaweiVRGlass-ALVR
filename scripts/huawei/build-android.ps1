@@ -22,6 +22,11 @@ function Resolve-FirstExistingPath {
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $projectRoot = (Resolve-Path (Join-Path $repoRoot '..')).Path
+# SDK 优先按仓库内 sdk\ 解析，兼容旧布局（仓库同级目录）。
+$sdkRoot = Join-Path $repoRoot 'sdk'
+if (-not (Test-Path -LiteralPath (Join-Path $sdkRoot 'hvrsdk-openxr-3.5.0.79') -PathType Container)) {
+    $sdkRoot = Join-Path $projectRoot 'sdk'
+}
 
 # 工具链位置统一由 toolchain-env.ps1 运行时探测（默认根目录 D:\Tools）。
 # -AndroidSdkRoot / -JavaHome 仍然优先，仅作为覆盖写入环境变量。
@@ -44,7 +49,7 @@ $env:Path = "$(Join-Path $javaHome 'bin');$env:Path"
 
 Push-Location $repoRoot
 try {
-    & (Join-Path $PSScriptRoot 'prepare-huawei-openxr.ps1')
+    & (Join-Path $PSScriptRoot 'prepare-huawei-openxr.ps1') -SdkRoot (Join-Path $sdkRoot 'hvrsdk-openxr-3.5.0.79')
 
     rustup target add armv7-linux-androideabi
 
@@ -66,14 +71,14 @@ try {
         throw "构建结束但未找到 APK：$sourceApk"
     }
 
-    $bridgeJar = Join-Path $projectRoot 'sdk\hvrsdk-openxr-3.5.0.79\sdkDemo\HVRSDK_XrDemo\libs\hvrbridge.jar'
+    $bridgeJar = Join-Path $sdkRoot 'hvrsdk-openxr-3.5.0.79\sdkDemo\HVRSDK_XrDemo\libs\hvrbridge.jar'
     $expectedBridgeHash = '76DED95D6FAC94ADE69DE24B364FCD78849E181377CDD3BE32267781B3A540F1'
     $actualBridgeHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $bridgeJar).Hash
     if ($actualBridgeHash -ne $expectedBridgeHash) {
         throw "华为 hvrbridge.jar 校验失败：期望 $expectedBridgeHash，实际 $actualBridgeHash"
     }
 
-    $promptAar = Join-Path $projectRoot 'sdk\vrsdk-3.5.0.68\unityPlugin_0930NewPackage\Plugins\Android\hvrprompt.aar'
+    $promptAar = Join-Path $sdkRoot 'vrsdk-3.5.0.68\unityPlugin_0930NewPackage\Plugins\Android\hvrprompt.aar'
     $expectedPromptHash = 'C1DAA950A17AD27928E491130EBBAE67DEA426CC1C2495A6C5992D1FFA407F8A'
     $actualPromptHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $promptAar).Hash
     if ($actualPromptHash -ne $expectedPromptHash) {
@@ -93,7 +98,7 @@ try {
         -JavaHome $javaHome `
         -Keystore $keystore
 
-    $artifacts = Join-Path $projectRoot 'artifacts'
+    $artifacts = Join-Path $repoRoot 'artifacts'
     New-Item -ItemType Directory -Path $artifacts -Force | Out-Null
     $destinationApk = Join-Path $artifacts 'HuaweiVRGlass-ALVR-Android-v20.14.1.apk'
     Copy-Item -LiteralPath $sourceApk -Destination $destinationApk -Force
