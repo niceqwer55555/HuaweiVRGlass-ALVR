@@ -70,3 +70,10 @@
 - CI 工作流 `build-client-android` job 已改为：校验 assets 内原版 APK 的 SHA256 → 原样复制上传，不再跑 build_native.sh / build_linux.sh / NDK / strip。服务端（游戏库/软编/70Hz/100Mbps/硬编优先）与源码打包 job 全部保持不变。
 - 原版 APK 来源：`/tmp/orig.apk`（= F:/PY/HuaweiVRGlass-ALVR-Android-v0.5.0.apk），即 MEMORY 指定的唯一可用客户端。此前 workspace 里的 `HuaweiVRGlass-armv7.apk`(8.1MB) 与 bootfix(3.7MB) 都是裁剪/重编版，so 为 297ca551…/本地重编，不可用。
 - GitHub 推送/触发 CI 使用历史沿用的 PAT（用户 TT-666-hue，push + workflow_dispatch 均可用）；token 不入库，按需从会话历史获取。
+
+## 2026-12-12 补充：重新启用自编译 so（用户改主意）
+- 用户随后要求让"xrBeginFrame 首帧失败重试"逻辑生效（源码 lib.rs:830-847，commit baef04cf 引入），选择重新自编译 so。
+- 该逻辑只存在于 fork 源码，原版作者 so（8-15 编译）没有 → 恢复原版 APK 就没这段逻辑，故改回自编译。
+- 改动：`build_native.sh` 去掉 llvm-strip（保留完整 so，尊重"别优化大小"）；`build-client-android` job 改回自编译 + 打包，并在编译后 `strings | grep "xrBeginFrame failed"` 确认逻辑进了 so。仍只打 armeabi-v7a、不合并 hvrversioncheck.aar（保持闪退修复）。
+- assets/HuaweiVRGlass-armv7.apk（原版 19MB）保留作备用基线，但不再是默认产物。
+- 风险：MEMORY 既有结论"自编译 so 与华为 fork 不等价，实测首帧被拒/闪退"；这段重试逻辑正是当时为此加的，能否真正可用需实测。

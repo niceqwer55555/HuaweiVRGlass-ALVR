@@ -32,8 +32,8 @@ export RUSTFLAGS="-L native=$LOADER_DIR"
 env "CC_armv7-linux-androideabi=$CC" "CXX_armv7-linux-androideabi=$CXX" "AR_armv7-linux-androideabi=$AR" \
   cargo build -p alvr_client_openxr --target armv7-linux-androideabi --release
 
-# release 产物仍带 debuginfo；不进 APK 符号表，直接裁掉（71MB -> ~6MB）
-"$TC/bin/llvm-strip" --strip-unneeded "$SRC/target/armv7-linux-androideabi/release/libalvr_client_openxr.so"
+# 不做 strip 裁剪：保留完整 so（含首帧重试等逻辑的符号与调试信息）。
+# 之前 llvm-strip --strip-unneeded 是为减小体积，裁剪后的 APK 实测进 VR 不可用，已停用。
 
 # 不再构建 arm64-v8a：可用原版 APK 只有 armeabi-v7a，arm64 手机会自动回落到 32 位库。
 # 本地重编的 aarch64 客户端未被华为运行时验证，打入 APK 后会被优先加载并导致进 VR 闪退；
