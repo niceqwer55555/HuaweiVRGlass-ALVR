@@ -94,3 +94,9 @@
 - 用户坚持用便携版 SteamVR、脱离 Steam（"就要改用便携版steamvr，脱离steam"）。核查代码：报告里手柄失效的真正根因是 \\?\ 路径（上轮已修），便携版与 Steam 版是同一 vrserver 版本，差异只在启动上下文；UI 已支持填便携版 vrmonitor.exe、启动不强走 Steam 协议、register_with_steamvr 用选定 runtime 的 vrcmd.exe 注册 —— 免 Steam 全链路已通。
 - 唯一缺口=报告第25行"清理 openvrpaths.vrpath 失效/重复条目避免便携版旧问题复发"没做。修复 `alvr/server_io/src/openvrpaths.rs`：新增 retain_existing_and_unique()，ensure_openvr_paths_file() 对 runtime 和 external_drivers 过滤掉磁盘上已不存在的路径 + 大小写不敏感去重；chosen runtime 仍无条件置顶。
 - 测试：cargo test -p alvr_server_io openvrpaths 2 项全绿（新增 ensure_prunes_stale_and_duplicate_entries）；dashboard game_library 8 项仍全绿。两测试加 ENV_LOCK 互斥，避免并行竞争 ALVR_OPENVR_PATHS_FILE 环境变量。
+
+## 2026-12-12 新目录开箱即关闭 foveated（根治反复重启）
+- 用户反馈"服务端一连接就反复重启"；与 11-12 (5)版病根相同=foveated 协商死循环。逐行 diff tag1.0(dfd532a0)..HEAD 确认：foveated 代码默认值两版完全相同，新代码没引入；发布包排除 session.json 不覆盖本地配置 → 新目录用全新默认 session(foveated=true) 才触发。tag1.0 好用是因那份目录早跑过修复脚本。
+- 根治：`alvr/session/src/settings.rs` 把 `session_settings_default()` 里 `foveated_encoding.enabled` 从 true 改为 **false**。新目录无 session.json → 用默认即关闭 foveated，从源头断掉协商写回→[RESTART] 循环；已有 session.json 的用户不受影响（磁盘配置正常加载）。
+- `alvr/session/src/lib.rs` 的 test_huawei_default_video_profile 加断言固化 foveated 默认 Disabled，防复发。5 项测试全绿。
+- 注意：升级用户（已有 foveated=true 的旧 session.json）仍需跑一次"应用华为已验收配置.ps1"；本改动只保证新目录开箱正确。

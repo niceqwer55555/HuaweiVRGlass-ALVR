@@ -632,6 +632,14 @@ mod tests {
         }
 
         assert_eq!(settings.video.preferred_fps, 70.0);
+
+        // Huawei VR Glass cannot do foveated encoding. A fresh session must ship
+        // with it off, otherwise every connect negotiates it, gets rejected and
+        // triggers the [RESTART] loop. See the 2026-12-12 restart investigation.
+        assert!(
+            matches!(settings.video.foveated_encoding, settings_schema::Switch::Disabled),
+            "foveated encoding must default to disabled for the Huawei build"
+        );
     }
 
     #[test]

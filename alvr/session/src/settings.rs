@@ -1951,8 +1951,12 @@ pub fn session_settings_default() -> SettingsDefault {
                     ],
                 }
             },
+            // Huawei VR Glass does not support foveated encoding. Shipping the
+            // default as Enabled makes a fresh session negotiate foveated, get
+            // rejected, and trigger the [RESTART] loop on every connect. Keep it
+            // off out of the box; users with a capable headset can still enable it.
             foveated_encoding: SwitchDefault {
-                enabled: true,
+                enabled: false,
                 content: FoveatedEncodingConfigDefault {
                     gui_collapsed: true,
                     force_enable: false,
