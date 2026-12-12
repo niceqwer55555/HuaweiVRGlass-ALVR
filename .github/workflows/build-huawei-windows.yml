@@ -5,7 +5,7 @@ name: Build Huawei VR Glass ALVR
 #
 # 产物：
 #   - Windows 串流服务端（--gpl 内置 x264 软编 + NVENC 修复 + 华为配置脚本）
-#   - Android 华为魔改客户端（可选，需私有 SDK，见下文）
+#   - Android 华为魔改客户端（直接用仓库内置的、已验证可用的原作者 v0.5.0 原版 APK，不再自编译/裁剪）
 #   - 源代码压缩包（git archive，文件名带 tag）
 #
 # 触发：
@@ -269,53 +269,33 @@ jobs:
   # 私有 SDK 二进制放私有 Release，用 SDK_PAT 下载（Secret 放不下 MB 级文件）。
   # 未配置 secrets.SDK_PAT 时本 job 自动跳过，不影响服务端发布。
   # ── 客户端：华为魔改 Android APK ───────────────────────────────────────────
-  # SDK 二进制（3MB）已随仓库提交在 sdk/，无需私有 SDK_PAT。
-  # 构建方案复用已验证的 Ubuntu + NDK 直编（cargo build + aapt2/d8 打包）。
-  # continue-on-error：客户端失败不阻断服务端发布。
+  # 【重要】停止从源码自编译客户端。
+  # 唯一可用客户端 = 原作者 v0.5.0 的 APK（19MB，内含 67MB 未裁剪的
+  # libalvr_client_openxr.so，SHA256 80068d91...02bd8），已作为二进制资产
+  # 内置在 assets/HuaweiVRGlass-armv7.apk。此前为减小体积做的 strip 裁剪 +
+  # 去 arm64 + 本地重编 so 与华为 fork 不等价，实测进 VR 闪退/无双目，故全部停用。
+  # 本 job 只做一件事：把已验证可用的原版 APK 原样作为发布产物。
   build-client-android:
-    name: 客户端 (Android, 华为魔改)
+    name: 客户端 (Android, 原版 v0.5.0 APK)
     runs-on: ubuntu-24.04
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4
-        with:
-          submodules: true
 
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      - uses: android-actions/setup-android@v3
-        with:
-          packages: platform-tools
-          log-accepted-android-sdk-licenses: true
-
-      - name: 安装 Android SDK / NDK
-        run: |
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager --install "platforms;android-34" "build-tools;34.0.0" "ndk;25.2.9519653"
-          echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/25.2.9519653" >> "$GITHUB_ENV"
-
-      - uses: dtolnay/rust-toolchain@1.82.0
-        with:
-          targets: armv7-linux-androideabi
-
-      - name: 安装 Python 依赖
-        run: pip3 install --break-system-packages requests
-
-      # 重建被 .gitignore 排除的占位 crate（含 openxrs-huawei，cargo 解析需要）
-      - name: 重建占位依赖 crate（含 openxrs）
-        run: python3 scripts/huawei/prepare_placeholder_crates.py --include-openxrs
-
-      - name: 编译 ARMv7 原生库
-        run: bash alvr/client_openxr/scripts/build_native.sh
-
-      - name: 打包华为框架 APK
+      - name: 校验并复制原版 APK
         id: apk
         run: |
-          bash alvr/client_openxr/scripts/build_linux.sh
-          echo "apk=alvr/client_openxr/build/HuaweiVRGlass-armv7.apk" >> "$GITHUB_OUTPUT"
+          set -e
+          SRC="assets/HuaweiVRGlass-armv7.apk"
+          [ -f "$SRC" ] || { echo "缺原版 APK: $SRC"; exit 1; }
+          EXPECT="ea8ea7dfe02d34b25aadacc13e456844e25bad4528806fc8cbff0853f22574da"
+          ACTUAL="$(sha256sum "$SRC" | awk '{print $1}')"
+          echo "原版 APK SHA256=$ACTUAL"
+          [ "$ACTUAL" = "$EXPECT" ] || { echo "::error title=原版APK校验失败::期望 $EXPECT，实际 $ACTUAL"; exit 1; }
+          OUT="HuaweiVRGlass-armv7.apk"
+          cp "$SRC" "$OUT"
+          ls -lh "$OUT"
+          echo "apk=$OUT" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v4
         with:

@@ -56,3 +56,17 @@
 - 上一条回退的教训：把整个 alvr/ 退回原版时，只保留了 client_openxr，却**误把客户端依赖链上的共享 crate 也退回原版** → 安卓 job 5 处编译错误（E0432/E0425/E0061/E0609）：`alvr_session::ThreeDofConfig` 缺失、`HUAWEI_3DOF_CONTROLLER_PROFILE_PATH` 缺失、`HeadsetConfig.three_dof` 缺失、`HuaweiFramebufferRenderer::new`/`HuaweiStreamRenderer::new` 应为 4 参数（多了 swapchain_textures/eye_textures）。
 - 修复：恢复这 9 个文件为 fork 版 → `session/{lib,settings}.rs`、`graphics/{huawei,lib}.rs`、`common/inputs.rs`、`client_core/statistics.rs`、`system_info/lib.rs`、`adb/{commands,lib}.rs`。**关键原则：client_openxr 依赖的共享 crate（session/graphics/common/client_core/system_info/adb）必须是 fork 版，不能跟服务端一起退回原版。**
 - 诊断技巧：安卓 job 设了 continue-on-error，整体 CI success 但 Release 无 APK；需用 `actions/runs/{id}/jobs` 查各 job conclusion，用 `actions/jobs/{jobid}/logs` 下载完整日志（check-run annotation 只有 exit code）。
+
+## 2026-12-11 服务端编译二次修复 + adb 开关恢复 + 离线内置（commit decfb81/75a8ec8）
+- 服务端二次编译失败：恢复 fork adb crate 后 `WiredConnection::setup()` 变 5 参数（多 wireless_candidates），原版 server_core/connection.rs 只传 4 个 → E0061。修复：恢复 fork 版 `server_core/{connection.rs,tracking/mod.rs,input_mapping.rs}`（commit decfb81）。原则：改共享 crate 时服务端和客户端两侧都要对齐。
+- adb 开关"消失"真相：commit 1b35924（移除 usb/投屏）删了 `wired_client_section`，commit 79201ca（回退基线）又恢复。当前 devices.rs 与原版 LHT02 逐字一致，"有线连接"开关在；用户若看不到是装了旧包（tag ...163816）。
+- **离线内置**（commit 75a8ec8）：仓库 `Tool/platform-tools.7z`(4.8M) 和 `Tool/vac470lite.zip` 早就有，但 CI 打包没用 → 运行时 adb 从 dl.google.com 下载。修复：CI 打包阶段用 `C:\Program Files\7-Zip\7z.exe` 把 platform-tools.7z 解压到 **$stage 顶层**，vac zip 放 $stage/Tool。`get_adb_path()` 改为优先 `layout.local_adb_exe()` 再回退 PATH。
+- **关键路径坑**：Windows 上 dashboard 用 `filesystem_layout_from_dashboard_exe(current_exe)`，`root = Dashboard.exe 所在目录（发布包顶层）`，故 `local_adb_exe() = <顶层>/platform-tools/adb.exe`，**不是 bin/ 也不是 bin/win64/**。wired-adb.ps1 的查找路径已同步到顶层优先。
+- 只在改 adb/server_io 时可用 `cargo check -p alvr_adb` 快速验证（不触发 libspa-sys）；dashboard 用 `cargo check -p alvr_dashboard`。全 workspace check 必被 Linux libspa-sys 拦。
+
+## 2026-12-12 停止体积优化，客户端恢复原版 APK（最终决策）
+- 用户明确："别优化了，优化的无法使用" —— 指的是**为减小安卓 APK 体积做的 strip 裁剪 + 去 arm64 + 本地重编 so**，优化后 APK 进 VR 闪退/无双目，不可用。
+- 最终决策：**客户端不再从源码自编译**，直接用已验证可用的原作者 v0.5.0 原版 APK（19,551,729 B，SHA256 ea8ea7df…74da，内含 67,581,504 B 未裁剪 so SHA256 80068d91…02bd8，仅 armeabi-v7a，无 versioncheck/finishAffinity）。该 APK 已作为二进制资产内置到仓库 `assets/HuaweiVRGlass-armv7.apk`。
+- CI 工作流 `build-client-android` job 已改为：校验 assets 内原版 APK 的 SHA256 → 原样复制上传，不再跑 build_native.sh / build_linux.sh / NDK / strip。服务端（游戏库/软编/70Hz/100Mbps/硬编优先）与源码打包 job 全部保持不变。
+- 原版 APK 来源：`/tmp/orig.apk`（= F:/PY/HuaweiVRGlass-ALVR-Android-v0.5.0.apk），即 MEMORY 指定的唯一可用客户端。此前 workspace 里的 `HuaweiVRGlass-armv7.apk`(8.1MB) 与 bootfix(3.7MB) 都是裁剪/重编版，so 为 297ca551…/本地重编，不可用。
+- GitHub 推送/触发 CI 使用历史沿用的 PAT（用户 TT-666-hue，push + workflow_dispatch 均可用）；token 不入库，按需从会话历史获取。
