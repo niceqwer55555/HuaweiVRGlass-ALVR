@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [string]$DashboardUrl = 'http://127.0.0.1:8082'
 )
@@ -31,11 +31,11 @@ $values = @(
     },
     @{
         path = New-AlvrPath @('session_settings', 'video', 'preferred_fps')
-        value = 72.0
+        value = 70.0
     },
     @{
         path = New-AlvrPath @('session_settings', 'video', 'bitrate', 'mode', 'ConstantMbps')
-        value = 14
+        value = 100
     },
     @{
         path = New-AlvrPath @('session_settings', 'video', 'preferred_codec', 'variant')
@@ -63,6 +63,12 @@ $values = @(
     # If this stays true the driver skips NVENC entirely, which looks like "hardware encoding failed".
     @{
         path = New-AlvrPath @('session_settings', 'video', 'encoder_config', 'software', 'force_software_encoding')
+        value = $false
+    },
+    # 顶层 openvr_config 与 video.foveated_encoding 必须同时关闭：只改嵌套开关时，服务端协商
+    # 会写回 foveated=true，华为客户端不支持 foveated，握手失败后 Dashboard 反复重启服务端。
+    @{
+        path = New-AlvrPath @('openvr_config', 'enable_foveated_encoding')
         value = $false
     },
     @{
@@ -102,7 +108,7 @@ catch {
 }
 
 Write-Host '已应用 Huawei VR Glass Runtime 比例配置：'
-Write-Host '  串流：Runtime 推荐分辨率 1.0x（当前实际对齐为 1536x1536/眼），H.264，14 Mbps'
-Write-Host '  显示目标：Runtime 推荐分辨率 1.0x，首选 72 Hz，固定注视点编码关闭'
+Write-Host '  串流：Runtime 推荐分辨率 1.0x（当前实际对齐为 1536x1536/眼），H.264，100 Mbps'
+Write-Host '  显示目标：Runtime 推荐分辨率 1.0x，首选 70 Hz，固定注视点编码关闭（顶层+嵌套）'
 Write-Host '  延迟：客户端缓冲 1 帧，PC 待发送队列 1 帧，TCP'
 Write-Host '请在 Dashboard 中重启 SteamVR，使分辨率和刷新率生效。'
