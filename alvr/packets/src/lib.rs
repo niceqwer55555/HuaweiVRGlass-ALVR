@@ -211,12 +211,16 @@ pub enum ServerControlPacket {
     DecoderConfig(DecoderInitializationConfig),
     Restarting,
     KeepAlive,
-    // SteamVR chaperone collision bounds as a closed polygon on the floor (x, z), in meters and
-    // relative to the standing tracking space origin.
-    PlayspaceBounds(Vec<Vec2>),
     ServerPredictionAverage(Duration), // todo: remove
     Reserved(String),
     ReservedBuffer(Vec<u8>),
+    // NOTE: must stay at the END of the enum. bincode serializes enum variants by their
+    // declaration index; inserting a variant in the middle shifts every following index and
+    // breaks compatibility with the shipped tag1.0 orig-native client APK (which has no such
+    // variant), causing control-packet deserialization failures and an endless reconnect loop.
+    // SteamVR chaperone bounds as a closed polygon on the floor (x, z), in meters, relative to
+    // the standing tracking space origin.
+    PlayspaceBounds(Vec<Vec2>),
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -432,5 +436,44 @@ impl RealTimeConfig {
                 .clone()
                 .into_option(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // bincode 1.x encodes enum discriminants as a little-endian u32 prefix.
+    fn variant_index(packet: &ServerControlPacket) -> u32 {
+        let bytes = bincode::serialize(packet).unwrap();
+        assert!(bytes.len() >= 4);
+        u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+    }
+
+    /// The shipped tag1.0 orig-native client APK hardcodes these variant indices. Inserting a
+    /// new variant in the middle of `ServerControlPacket` shifts all following indices, so the
+    /// client deserializes control packets into the wrong variants and enters an endless
+    /// reconnect loop. Guarding the indices makes any future wire-protocol break fail loudly.
+    /// `PlayspaceBounds` must stay LAST so the legacy 0..=6 indices remain byte-compatible.
+    #[test]
+    fn server_control_packet_variant_indices_match_tag1_client() {
+        assert_eq!(variant_index(&ServerControlPacket::StartStream), 0);
+        assert_eq!(variant_index(&ServerControlPacket::Restarting), 2);
+        assert_eq!(variant_index(&ServerControlPacket::KeepAlive), 3);
+        assert_eq!(
+            variant_index(&ServerControlPacket::ServerPredictionAverage(
+                std::time::Duration::from_millis(1)
+            )),
+            4
+        );
+        assert_eq!(variant_index(&ServerControlPacket::Reserved(String::new())), 5);
+        assert_eq!(
+            variant_index(&ServerControlPacket::ReservedBuffer(Vec::new())),
+            6
+        );
+        assert_eq!(
+            variant_index(&ServerControlPacket::PlayspaceBounds(Vec::new())),
+            7
+        );
     }
 }
