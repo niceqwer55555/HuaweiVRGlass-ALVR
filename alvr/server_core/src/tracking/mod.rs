@@ -10,7 +10,7 @@ use crate::{
     connection::STREAMING_RECV_TIMEOUT,
     hand_gestures::{self, HandGestureManager, HAND_GESTURE_BUTTON_SET},
     input_mapping::ButtonMappingManager,
-    ConnectionContext, ServerCoreEvent, SESSION_MANAGER,
+    steamvr_threedof_eye_height, ConnectionContext, ServerCoreEvent, SESSION_MANAGER,
 };
 use alvr_common::{
     glam::{EulerRot, Quat, Vec3},
@@ -281,7 +281,13 @@ impl TrackingManager {
                 if device_id == *HEAD_ID {
                     if let Some(three_dof) = &three_dof_config {
                         let mut height = three_dof.eye_height_m;
-                        if three_dof.prefer_runtime_height && motion.pose.position.y > 0.2 {
+                        // Follow SteamVR's seated/standing choice when available: seated keeps the
+                        // viewpoint low (~1.2 m), standing lifts it to ~1.6 m. This overrides the
+                        // session eye height and the runtime-reported height so the 3DoF pose
+                        // matches what the user selected in SteamVR.
+                        if let Some(steamvr_height) = steamvr_threedof_eye_height() {
+                            height = steamvr_height;
+                        } else if three_dof.prefer_runtime_height && motion.pose.position.y > 0.2 {
                             height = motion.pose.position.y;
                         }
 

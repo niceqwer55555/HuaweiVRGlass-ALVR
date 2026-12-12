@@ -15,8 +15,8 @@ mod bindings {
 use bindings::*;
 
 use alvr_common::{
-    error, once_cell::sync::Lazy, parking_lot::RwLock, settings_schema::Switch, warn, BUTTON_INFO,
-    HAND_LEFT_ID, HAND_RIGHT_ID, HAND_TRACKER_LEFT_ID, HAND_TRACKER_RIGHT_ID, HEAD_ID,
+    error, info, once_cell::sync::Lazy, parking_lot::RwLock, settings_schema::Switch, warn,
+    BUTTON_INFO, HAND_LEFT_ID, HAND_RIGHT_ID, HAND_TRACKER_LEFT_ID, HAND_TRACKER_RIGHT_ID, HEAD_ID,
 };
 use alvr_filesystem as afs;
 use alvr_packets::{ButtonValue, Haptics};
@@ -25,13 +25,43 @@ use alvr_session::{CodecType, ControllersConfig};
 use std::{
     ffi::{c_char, c_void, CString, OsStr},
     ptr,
-    sync::{mpsc, Once},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc, Once,
+    },
     thread,
     time::{Duration, Instant},
 };
 
 static SERVER_CORE_CONTEXT: Lazy<RwLock<Option<ServerCoreContext>>> =
     Lazy::new(|| RwLock::new(None));
+
+// Incremented on each connect/disconnect so a delayed tracking-space retry from a previous
+// connection cannot overwrite the state of a newer one.
+static CONNECTION_GENERATION: AtomicUsize = AtomicUsize::new(0);
+
+// The OpenVR client is initialized asynchronously in driver_ready_idle(), so on connect it may not
+// be ready yet. Retry briefly in the background until GetAlvrTrackingSpace() returns a valid value,
+// then apply the 3DoF eye-height override. `generation` guards against races with reconnects.
+fn apply_steamvr_tracking_space_with_retry(generation: usize) {
+    thread::spawn(move || {
+        for _ in 0..20 {
+            if CONNECTION_GENERATION.load(Ordering::Relaxed) != generation {
+                return;
+            }
+            let universe = unsafe { GetAlvrTrackingSpace() };
+            if universe >= 0 {
+                alvr_server_core::set_steamvr_tracking_space(universe);
+                info!(
+                    "SteamVR tracking space: {} (0=seated, 1=standing) -> 3DoF eye height override",
+                    universe
+                );
+                return;
+            }
+            thread::sleep(Duration::from_millis(250));
+        }
+    });
+}
 
 fn event_loop(events_receiver: mpsc::Receiver<ServerCoreEvent>) {
     thread::spawn(move || {
@@ -52,7 +82,12 @@ fn event_loop(events_receiver: mpsc::Receiver<ServerCoreEvent>) {
                     props::set_openvr_prop(None, device_id, prop)
                 }
                 ServerCoreEvent::ClientConnected => unsafe {
+                    // Invalidate any pending retry from a previous connection.
+                    let generation = CONNECTION_GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
                     if InitializeStreaming() {
+                        // Make 3DoF "stay upright" follow the user's SteamVR seated/standing
+                        // choice. OpenVR client init is async, so retry briefly in the background.
+                        apply_steamvr_tracking_space_with_retry(generation);
                         RequestDriverResync();
                     } else {
                         SERVER_CORE_CONTEXT.write().take();
@@ -61,7 +96,13 @@ fn event_loop(events_receiver: mpsc::Receiver<ServerCoreEvent>) {
                     }
                 },
 
-                ServerCoreEvent::ClientDisconnected => unsafe { DeinitializeStreaming() },
+                ServerCoreEvent::ClientDisconnected => unsafe {
+                    // Invalidate pending retries and stop overriding the eye height so the
+                    // session setting applies again.
+                    CONNECTION_GENERATION.fetch_add(1, Ordering::Relaxed);
+                    alvr_server_core::set_steamvr_tracking_space(-1);
+                    DeinitializeStreaming()
+                },
                 ServerCoreEvent::Battery(info) => unsafe {
                     SetBattery(info.device_id, info.gauge_value, info.is_plugged)
                 },

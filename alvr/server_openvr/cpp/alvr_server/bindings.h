@@ -162,6 +162,8 @@ extern "C" void SetButton(unsigned long long buttonID, FfiButtonValue value);
 extern "C" void InitOpenvrClient();
 extern "C" void ShutdownOpenvrClient();
 extern "C" void SetChaperoneArea(float areaWidth, float areaHeight);
+// SteamVR tracking universe: 0 = seated, 1 = standing, -1 = unavailable.
+extern "C" int GetAlvrTrackingSpace();
 
 extern "C" void CaptureFrame();
 

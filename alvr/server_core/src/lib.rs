@@ -42,7 +42,7 @@ use std::{
     fs::File,
     io::Write,
     sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering},
         mpsc::{self, SyncSender, TrySendError},
         Arc, OnceLock,
     },
@@ -53,6 +53,27 @@ use tokio::{runtime::Runtime, sync::broadcast};
 use tracking::TrackingManager;
 
 static FILESYSTEM_LAYOUT: OnceLock<afs::Layout> = OnceLock::new();
+
+// SteamVR tracking universe reported by the OpenVR layer. -1 = no override (use session setting),
+// 0 = seated (1.2 m eye height), 1 = standing (1.6 m eye height). Used to make 3DoF "stay upright"
+// follow the user's SteamVR seated/standing choice. Set on connect, cleared on disconnect.
+static STEAMVR_TRACKING_SPACE: AtomicI32 = AtomicI32::new(-1);
+
+/// Set the SteamVR tracking universe override for 3DoF eye height.
+/// universe: 0 = seated, 1 = standing, -1 = clear override.
+pub fn set_steamvr_tracking_space(universe: i32) {
+    STEAMVR_TRACKING_SPACE.store(universe, Ordering::Relaxed);
+}
+
+/// Returns the eye-height override in meters implied by the current SteamVR tracking universe,
+/// or None when no override is active (caller should use the session setting).
+pub fn steamvr_threedof_eye_height() -> Option<f32> {
+    match STEAMVR_TRACKING_SPACE.load(Ordering::Relaxed) {
+        0 => Some(1.2), // seated
+        1 => Some(1.6), // standing
+        _ => None,
+    }
+}
 
 // This is lazily initialized when initializing logging or ServerCoreContext. So FILESYSTEM_LAYOUT
 // needs to be initialized first using initialize_environment().

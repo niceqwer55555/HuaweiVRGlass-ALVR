@@ -55,6 +55,24 @@ void ShutdownOpenvrClient() {
 
 bool IsOpenvrClientReady() { return isOpenvrInit; }
 
+// Returns the tracking universe (seated/standing) currently selected in SteamVR. This lets the
+// server pick the matching 3DoF eye height: seated -> ~1.2 m, standing -> ~1.6 m.
+// 0 = TrackingUniverseSeated, 1 = TrackingUniverseStanding, -1 = unavailable.
+extern "C" int GetAlvrTrackingSpace() {
+#ifndef __APPLE__
+    if (!isOpenvrInit) {
+        return -1;
+    }
+    auto compositor = vr::VRCompositor();
+    if (compositor == nullptr) {
+        return -1;
+    }
+    return compositor->GetTrackingSpace() == vr::TrackingUniverseStanding ? 1 : 0;
+#else
+    return -1;
+#endif
+}
+
 void _SetChaperoneArea(float areaWidth, float areaHeight) {
     Debug("SetChaperoneArea");
 
