@@ -171,7 +171,7 @@ pub fn encoder_preset_schema() -> PresetSchemaNode {
             content: None,
         })
         .collect(),
-        default_option_display_name: "Speed".into(),
+        default_option_display_name: "Quality".into(),
         gui: ChoiceControlType::ButtonGroup,
     })
 }

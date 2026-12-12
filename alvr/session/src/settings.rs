@@ -1872,7 +1872,7 @@ pub fn session_settings_default() -> SettingsDefault {
                 nvenc: NvencConfigDefault {
                     gui_collapsed: true,
                     quality_preset: EncoderQualityPresetNvidiaDefault {
-                        variant: EncoderQualityPresetNvidiaDefaultVariant::P1,
+                        variant: EncoderQualityPresetNvidiaDefaultVariant::P5,
                     },
                     tuning_preset: NvencTuningPresetDefault {
                         variant: NvencTuningPresetDefaultVariant::LowLatency,
@@ -1899,7 +1899,7 @@ pub fn session_settings_default() -> SettingsDefault {
                     enable_weighted_prediction: false,
                 },
                 quality_preset: EncoderQualityPresetDefault {
-                    variant: EncoderQualityPresetDefaultVariant::Speed,
+                    variant: EncoderQualityPresetDefaultVariant::Quality,
                 },
                 enable_vbaq: false,
                 amf: AmfConfigDefault {
