@@ -78,6 +78,33 @@ pub fn to_openvr_paths(paths: &[PathBuf]) -> json::Value {
     json::Value::Array(paths_vec)
 }
 
+/// Keep only paths that still exist on disk, dropping case-insensitive
+/// duplicates (first occurrence wins).
+///
+/// A portable SteamVR reads every runtime and driver entry in
+/// `openvrpaths.vrpath`. Stale entries left behind by an uninstall/copy — e.g.
+/// the deleted `C:\Users\...\Downloads\server` runtime — and duplicated Huawei
+/// driver registrations make it fall back to a broken config, which is a known
+/// trigger for the "legacy input / controllers stuck" problem. Pruning them
+/// whenever we rewrite vrpath keeps the portable setup self-healing.
+fn retain_existing_and_unique(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut kept: Vec<PathBuf> = Vec::new();
+    for path in paths {
+        if !path.exists() {
+            continue;
+        }
+        let duplicate = kept.iter().any(|other| {
+            other
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&path.to_string_lossy())
+        });
+        if !duplicate {
+            kept.push(path);
+        }
+    }
+    kept
+}
+
 fn get_single_openvr_path(path_type: &str) -> Result<PathBuf> {
     let openvr_paths_json = load_openvr_paths_json()?;
     let paths_json = openvr_paths_json.get(path_type).to_any()?;
@@ -115,8 +142,9 @@ pub fn openvr_paths_file_path() -> Result<PathBuf> {
 ///
 /// - File missing: created with a standalone layout (config and log folders
 ///   inside the runtime directory, empty driver and app lists).
-/// - File present: only `runtime[0]` is (re)set to `runtime_root`; everything
-///   else (Steam config location, external drivers, registered apps) is kept.
+/// - File present: `runtime[0]` is (re)set to `runtime_root`; stale/duplicate
+///   runtime and external-driver entries are pruned, while the Steam config
+///   location and registered apps are kept.
 ///
 /// Returns the file path.
 pub fn ensure_openvr_paths_file(runtime_root: &Path) -> Result<PathBuf> {
@@ -136,8 +164,11 @@ pub fn ensure_openvr_paths_file(runtime_root: &Path) -> Result<PathBuf> {
 
     let object = value.as_object_mut().to_any()?;
 
-    // Chosen runtime first, keep any previously known ones.
-    let mut runtimes = from_openvr_paths(object.get("runtime").unwrap_or(&json::Value::Null));
+    // Chosen runtime first. Drop stale (deleted) runtimes and duplicates so a
+    // portable SteamVR never falls back to a dead path left by an old copy.
+    let mut runtimes = retain_existing_and_unique(from_openvr_paths(
+        object.get("runtime").unwrap_or(&json::Value::Null),
+    ));
     runtimes.retain(|path| {
         !path
             .to_string_lossy()
@@ -145,6 +176,13 @@ pub fn ensure_openvr_paths_file(runtime_root: &Path) -> Result<PathBuf> {
     });
     runtimes.insert(0, runtime_root.to_path_buf());
     object.insert("runtime".to_owned(), to_openvr_paths(&runtimes));
+
+    // Same cleanup for external drivers: remove registrations whose folder is
+    // gone and repeated Huawei driver entries. Fresh files simply get [].
+    let drivers = retain_existing_and_unique(from_openvr_paths(
+        object.get("external_drivers").unwrap_or(&json::Value::Null),
+    ));
+    object.insert("external_drivers".to_owned(), to_openvr_paths(&drivers));
 
     if fresh {
         let config_dir = runtime_root.join("config");
@@ -220,9 +258,15 @@ pub fn set_app_manifest_registered(manifest_path: &Path, register: bool) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    // Both tests redirect the process-wide ALVR_OPENVR_PATHS_FILE variable;
+    // serialize them so they cannot clobber each other when cargo runs in parallel.
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn ensure_creates_standalone_file_and_registers_apps() {
+        let _guard = ENV_LOCK.lock().unwrap();
         let tmp =
             std::env::temp_dir().join(format!("alvr_openvrpaths_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
@@ -273,6 +317,68 @@ mod tests {
         ensure_openvr_paths_file(&runtime).unwrap();
         let value = load_openvr_paths_json().unwrap();
         assert!(value["apps"].as_array().unwrap().is_empty());
+
+        std::env::remove_var("ALVR_OPENVR_PATHS_FILE");
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn ensure_prunes_stale_and_duplicate_entries() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let tmp =
+            std::env::temp_dir().join(format!("alvr_openvrpaths_prune_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let file_path = tmp.join("openvrpaths.vrpath");
+        std::env::set_var("ALVR_OPENVR_PATHS_FILE", &file_path);
+
+        let runtime = tmp.join("PortableSteamVR");
+        let live_driver = tmp.join("drivers").join("huaweivr");
+        fs::create_dir_all(&live_driver).unwrap();
+        let dead_runtime = tmp.join("Downloads").join("server"); // never created -> stale
+        let dead_driver = tmp.join("old").join("gone_driver"); // never created -> stale
+
+        // Simulate a vrpath left behind by a copy: chosen runtime somewhere in
+        // the middle, a deleted runtime, and duplicated driver registrations.
+        let seeded = json::json!({
+            "jsonid": "vrpathreg",
+            "version": 1,
+            "runtime": [
+                dead_runtime.to_string_lossy(),
+                runtime.to_string_lossy(),
+                runtime.to_string_lossy()
+            ],
+            "config": [tmp.join("config").to_string_lossy()],
+            "log": [tmp.join("logs").to_string_lossy()],
+            "external_drivers": [
+                live_driver.to_string_lossy(),
+                live_driver.to_string_lossy(),
+                dead_driver.to_string_lossy()
+            ],
+            "apps": []
+        });
+        fs::write(&file_path, json::to_string_pretty(&seeded).unwrap()).unwrap();
+
+        ensure_openvr_paths_file(&runtime).unwrap();
+
+        let value: json::Value = json::from_str(&fs::read_to_string(&file_path).unwrap()).unwrap();
+
+        // Chosen runtime is first and appears exactly once; dead runtime gone.
+        let runtimes = value["runtime"].as_array().unwrap();
+        assert_eq!(runtimes.len(), 1, "stale + duplicate runtimes must be pruned");
+        assert_eq!(
+            runtimes[0].as_str().unwrap().to_lowercase(),
+            runtime.to_string_lossy().to_lowercase()
+        );
+
+        // Live driver kept once; dead driver gone.
+        let drivers = value["external_drivers"].as_array().unwrap();
+        assert_eq!(drivers.len(), 1, "stale + duplicate drivers must be pruned");
+        assert_eq!(
+            drivers[0].as_str().unwrap().to_lowercase(),
+            live_driver.to_string_lossy().to_lowercase()
+        );
 
         std::env::remove_var("ALVR_OPENVR_PATHS_FILE");
         let _ = fs::remove_dir_all(&tmp);

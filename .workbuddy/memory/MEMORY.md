@@ -89,3 +89,8 @@
 - 用户方向：免 Steam（游戏库 vrmanifest 注册+直接启动），不依赖 Steam 客户端/快捷方式。
 - 代码修复 `alvr/dashboard/src/game_library.rs`：新增 `strip_verbatim_prefix()`，把 Windows canonicalize() 产生的 `\\?\C:\...` / `\\?\UNC\...` 转成普通 `C:\...` / `\\server\share\...`；`absolute_path()` 所有返回路径都过一遍；`launch_game()` 启动 exe 也过一遍。这样写进 vrmanifest 的 binary_path/working_directory 是标准路径，action manifest 能正常注册。
 - 加了 3 个单元测试（drive/UNC/普通路径），本地 cargo test -p alvr_dashboard game_library 8 项全绿。
+
+## 2026-12-12 便携版 SteamVR 免 Steam 最后一块：清理 vrpath 失效/重复条目
+- 用户坚持用便携版 SteamVR、脱离 Steam（"就要改用便携版steamvr，脱离steam"）。核查代码：报告里手柄失效的真正根因是 \\?\ 路径（上轮已修），便携版与 Steam 版是同一 vrserver 版本，差异只在启动上下文；UI 已支持填便携版 vrmonitor.exe、启动不强走 Steam 协议、register_with_steamvr 用选定 runtime 的 vrcmd.exe 注册 —— 免 Steam 全链路已通。
+- 唯一缺口=报告第25行"清理 openvrpaths.vrpath 失效/重复条目避免便携版旧问题复发"没做。修复 `alvr/server_io/src/openvrpaths.rs`：新增 retain_existing_and_unique()，ensure_openvr_paths_file() 对 runtime 和 external_drivers 过滤掉磁盘上已不存在的路径 + 大小写不敏感去重；chosen runtime 仍无条件置顶。
+- 测试：cargo test -p alvr_server_io openvrpaths 2 项全绿（新增 ensure_prunes_stale_and_duplicate_entries）；dashboard game_library 8 项仍全绿。两测试加 ENV_LOCK 互斥，避免并行竞争 ALVR_OPENVR_PATHS_FILE 环境变量。
