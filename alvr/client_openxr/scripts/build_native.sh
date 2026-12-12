@@ -23,8 +23,25 @@ AR="$TC/bin/llvm-ar"
 
 LOADER_DIR="$SRC/deps/android_openxr/armeabi-v7a"
 mkdir -p "$LOADER_DIR"
-cp "$ROOT/sdk/hvrsdk-openxr-3.5.0.79/sdkDemo/HVRSDK_XrDemo/jni/armeabi-v7a/libxr_loader.so" "$LOADER_DIR/libxr_loader.so"
-cp "$LOADER_DIR/libxr_loader.so" "$LOADER_DIR/libopenxr_loader.so"
+
+# 华为私有 OpenXR loader 是链接期(rustc -L native=)与运行时(runtime_libs)的硬依赖。
+# 该 deps 目录已 git add -f 纳入源码包，正常重编直接复用；仅当源码包缺此目录时，
+# 才回退从 sdk/ 里的华为私有 SDK 复制。两条路径产出同一个 so(SHA 7d2cd6d4…e1b337)。
+SDK_LOADER="$ROOT/sdk/hvrsdk-openxr-3.5.0.79/sdkDemo/HVRSDK_XrDemo/jni/armeabi-v7a/libxr_loader.so"
+EXPECTED_SHA="7d2cd6d4a4f2c674cc96c53f35625de0ab7d11171046b18e0dbaf87496e1b337"
+sha_of() { sha256sum "$1" 2>/dev/null | awk '{print $1}'; }
+
+if [ "$(sha_of "$LOADER_DIR/libxr_loader.so")" != "$EXPECTED_SHA" ]; then
+  [ -f "$SDK_LOADER" ] || { echo "缺华为 OpenXR loader：deps/android_openxr 与 sdk/ 均无 libxr_loader.so"; exit 1; }
+  echo "deps/android_openxr 缺 loader，从 sdk/ 补齐"
+  cp "$SDK_LOADER" "$LOADER_DIR/libxr_loader.so"
+fi
+# libopenxr_loader.so 仅文件名不同(链接期别名)，内容与 libxr_loader.so 完全一致。
+if [ "$(sha_of "$LOADER_DIR/libopenxr_loader.so")" != "$EXPECTED_SHA" ]; then
+  cp "$LOADER_DIR/libxr_loader.so" "$LOADER_DIR/libopenxr_loader.so"
+fi
+[ "$(sha_of "$LOADER_DIR/libxr_loader.so")" = "$EXPECTED_SHA" ] || { echo "loader 校验失败"; exit 1; }
+echo "华为 OpenXR loader 就绪: $LOADER_DIR"
 
 export CC="$CC" CXX="$CXX" AR="$AR"
 export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER="$CC"
