@@ -299,7 +299,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@1.82.0
         with:
-          targets: armv7-linux-androideabi,aarch64-linux-android
+          targets: armv7-linux-androideabi
 
       - name: 安装 Python 依赖
         run: pip3 install --break-system-packages requests
@@ -308,7 +308,7 @@ jobs:
       - name: 重建占位依赖 crate（含 openxrs）
         run: python3 scripts/huawei/prepare_placeholder_crates.py --include-openxrs
 
-      - name: 编译 ARMv7 + ARM64 原生库
+      - name: 编译 ARMv7 原生库
         run: bash alvr/client_openxr/scripts/build_native.sh
 
       - name: 打包华为框架 APK
