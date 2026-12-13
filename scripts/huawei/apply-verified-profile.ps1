@@ -90,10 +90,13 @@ $values = @(
     # Keep the controllers as a single pair of plain oculus_touch devices. Hand-skeleton
     # registers a SECOND pair of full hand trackers, which makes SteamVR remap the
     # oculus_touch binding to hand gestures and breaks trigger-to-teleport (Real VR Fishing).
-    # This matches the Huawei PC assistant binding. Switch values are written with the
-    # concise 'enabled' form, same as foveated_encoding above.
+    # This matches the Huawei PC assistant binding. Controllers is itself a Switch, so its
+    # fields live under 'content'; hand_skeleton is a nested Switch whose toggle is 'enabled'.
+    # set_values() bails on the FIRST missing path segment and then Rolls back the ENTIRE batch,
+    # so a wrong path here used to make every other setting (including the foveated-off fix)
+    # silently fail to apply -- which brought back the foveated handshake restart loop.
     @{
-        path = New-AlvrPath @('session_settings', 'headset', 'controllers', 'hand_skeleton', 'enabled')
+        path = New-AlvrPath @('session_settings', 'headset', 'controllers', 'content', 'hand_skeleton', 'enabled')
         value = $false
     }
 )
