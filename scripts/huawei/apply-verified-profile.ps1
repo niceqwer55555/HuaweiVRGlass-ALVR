@@ -86,6 +86,15 @@ $values = @(
     @{
         path = New-AlvrPath @('session_settings', 'connection', 'max_queued_server_video_frames')
         value = 1
+    },
+    # Keep the controllers as a single pair of plain oculus_touch devices. Hand-skeleton
+    # registers a SECOND pair of full hand trackers, which makes SteamVR remap the
+    # oculus_touch binding to hand gestures and breaks trigger-to-teleport (Real VR Fishing).
+    # This matches the Huawei PC assistant binding. Switch values are written with the
+    # concise 'enabled' form, same as foveated_encoding above.
+    @{
+        path = New-AlvrPath @('session_settings', 'headset', 'controllers', 'hand_skeleton', 'enabled')
+        value = $false
     }
 )
 
@@ -111,4 +120,5 @@ Write-Host '已应用 Huawei VR Glass Runtime 比例配置：'
 Write-Host '  串流：Runtime 推荐分辨率 1.0x（当前实际对齐为 1536x1536/眼），H.264，100 Mbps'
 Write-Host '  显示目标：Runtime 推荐分辨率 1.0x，首选 70 Hz，固定注视点编码关闭（顶层+嵌套）'
 Write-Host '  延迟：客户端缓冲 1 帧，PC 待发送队列 1 帧，TCP'
-Write-Host '请在 Dashboard 中重启 SteamVR，使分辨率和刷新率生效。'
+Write-Host '  手柄：关闭手部骨骼追踪，SteamVR 保持纯 oculus_touch 绑定（扳机瞬移正常，与 PC 助手一致）'
+Write-Host '请在 Dashboard 中重启 SteamVR，使分辨率、刷新率和手柄绑定生效。'

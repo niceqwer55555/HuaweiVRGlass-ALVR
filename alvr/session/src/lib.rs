@@ -640,6 +640,22 @@ mod tests {
             matches!(settings.video.foveated_encoding, settings_schema::Switch::Disabled),
             "foveated encoding must default to disabled for the Huawei build"
         );
+
+        // Hand-skeleton must default to OFF for a fresh Huawei session. When enabled, ALVR
+        // registers a second pair of full-skeletal hand trackers and SteamVR remaps the
+        // oculus_touch binding to hand gestures, breaking trigger-to-teleport in games like
+        // Real VR Fishing. Keep exactly one pair of plain oculus_touch controllers, matching
+        // the Huawei PC assistant. See the 2026-12-13 controller-mapping investigation.
+        let controllers = match &settings.headset.controllers {
+            settings_schema::Switch::Enabled(config) => config,
+            settings_schema::Switch::Disabled => {
+                panic!("controllers must be enabled for the Huawei build")
+            }
+        };
+        assert!(
+            matches!(controllers.hand_skeleton, settings_schema::Switch::Disabled),
+            "hand skeleton must default to disabled so SteamVR keeps the plain oculus_touch binding"
+        );
     }
 
     #[test]

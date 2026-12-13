@@ -2105,10 +2105,20 @@ pub fn session_settings_default() -> SettingsDefault {
                 content: ControllersConfigDefault {
                     gui_collapsed: false,
                     tracked: true,
+                    // Huawei VR Glass controllers are exposed as plain Oculus Touch devices by
+                    // the PC assistant. Enabling hand-skeleton here registers a SECOND pair of
+                    // full-skeletal hand trackers in OpenVR ("two lefts and two rights"), which
+                    // makes SteamVR remap the oculus_touch binding to hand-gesture input. The
+                    // result: trigger/click looks correct on the wire but the game reads a
+                    // gesture action instead of the Oculus Touch trigger, so "pull trigger to
+                    // teleport" (Real VR Fishing) stops working. Default to OFF so a fresh
+                    // session presents exactly one pair of oculus_touch controllers, matching
+                    // the Huawei PC assistant binding. Users who want VRChat hand tracking can
+                    // still enable it in the dashboard.
                     hand_skeleton: SwitchDefault {
-                        enabled: true,
+                        enabled: false,
                         content: HandSkeletonConfigDefault {
-                            steamvr_input_2_0: true,
+                            steamvr_input_2_0: false,
                             predict: false,
                         },
                     },
