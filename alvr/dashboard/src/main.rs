@@ -61,6 +61,11 @@ fn main() {
     // entry point (including the game-library tab) needs it.
     steamvr_launcher::load_persisted_steamvr_path();
 
+    // Reconcile at startup too: if SteamVR was launched outside the dashboard
+    // (or a runtime update restored a bundled copy), fix the clash before the
+    // user ever touches the launch button.
+    steamvr_launcher::reconcile_bundled_alvr_driver();
+
     if data_sources::get_read_only_local_session()
         .settings()
         .extra

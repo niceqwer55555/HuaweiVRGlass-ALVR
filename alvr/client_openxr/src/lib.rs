@@ -817,34 +817,10 @@ fn entry_point_with_window(_huawei_native_window: Option<*mut c_void>) {
             let vsync_time =
                 Duration::from_nanos(frame_state.predicted_display_time.as_nanos() as _);
 
-            // 华为运行时要求在本帧 xrBeginFrame 之前完成一次 xrSyncActions（官方 demo 的顺序）。
-            // ALVR 原本在 begin 之后的 render 里才同步动作，首帧因此被运行时以
-            // ERROR_VALIDATION_FAILURE 拒绝。
-            if platform.is_huawei() {
-                let int_ctx = interaction_context.read();
-                if let Err(e) = xr_session.sync_actions(&[(&int_ctx.action_set).into()]) {
-                    diag::log(&format!("pre-begin sync_actions failed: {e}"));
-                }
-            }
-
-            // 华为运行时对首帧 xrBeginFrame 会返回一次 VALIDATION_FAILURE。若失败后直接跳过
-            // （不调用 end），下一次 xrWaitFrame 会永久阻塞，表现为“VR 模式已建立但始终没有
-            // 画面”。这里在同一帧内短暂重试，成功后继续正常渲染/提交。
-            let mut begin_result = xr_frame_stream.begin();
-            let mut begin_attempts = 1;
-            while begin_result.is_err() && begin_attempts < 20 {
-                thread::sleep(Duration::from_millis(2));
-                begin_result = xr_frame_stream.begin();
-                begin_attempts += 1;
-            }
-            if let Err(e) = begin_result {
-                diag::log(&format!(
-                    "xrBeginFrame failed after {begin_attempts} attempts: {e:?}"
-                ));
-                error!("[HVR-DIAG] xrBeginFrame failed after {begin_attempts} attempts: {e:?}");
-                thread::sleep(frame_interval);
-                continue;
-            }
+            // 回退到 LHT02 原版的首帧处理：单次 begin，不做 pre-begin sync_actions，也不重试。
+            // baef04cf 曾改为「pre-begin sync_actions + begin 失败重试 20 次」，但在华为运行时
+            // 下 20 次全部 ERROR_VALIDATION_FAILURE，continue 后 xrWaitFrame 永久阻塞导致黑屏。
+            xr_frame_stream.begin().unwrap();
 
             if !frame_state.should_render {
                 xr_frame_stream

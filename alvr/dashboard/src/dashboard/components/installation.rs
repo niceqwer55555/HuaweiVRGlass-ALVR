@@ -19,6 +19,7 @@ pub enum InstallationTabRequest {
 pub struct InstallationTab {
     drivers: Vec<PathBuf>,
     last_update_instant: Instant,
+    bundled_driver_status: Option<String>,
 }
 
 impl InstallationTab {
@@ -26,11 +27,21 @@ impl InstallationTab {
         Self {
             drivers: vec![],
             last_update_instant: Instant::now(),
+            bundled_driver_status: None,
         }
     }
 
     pub fn update_drivers(&mut self, list: Vec<PathBuf>) {
         self.drivers = list;
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_bundled_driver_status(&mut self, status: crate::steamvr_launcher::BundledDriverStatus) {
+        self.bundled_driver_status = Some(if status.is_healthy() {
+            format!("[正常] {}", status.describe())
+        } else {
+            format!("[注意] {}", status.describe())
+        });
     }
 
     pub fn ui(&mut self, ui: &mut Ui) -> Vec<InstallationTabRequest> {
@@ -93,6 +104,29 @@ impl InstallationTab {
                         ));
                     }
                 });
+
+                #[cfg(not(target_arch = "wasm32"))]
+                theme::card_frame(ui.ctx())
+                    .fill(theme::palette(ui.ctx()).surface)
+                    .show(ui, |ui| {
+                        ui.vertical_centered(|ui| {
+                            ui.add_space(5.0);
+                            ui.label(RichText::new("驱动冲突检查").size(18.0));
+                            ui.label(
+                                "SteamVR 运行时自带的旧 ALVR 驱动会抢在外置驱动前面加载，导致服务端无法启动。",
+                            );
+                        });
+                        ui.vertical_centered(|ui| {
+                            if let Some(status) = &self.bundled_driver_status {
+                                ui.label(RichText::new(status).size(13.0));
+                            }
+                            if ui.button("检查并修复驱动冲突").clicked() {
+                                self.set_bundled_driver_status(
+                                    crate::steamvr_launcher::reconcile_bundled_alvr_driver(),
+                                );
+                            }
+                        });
+                    });
         });
 
         requests

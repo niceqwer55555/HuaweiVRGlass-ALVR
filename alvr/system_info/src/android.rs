@@ -101,31 +101,240 @@ fn get_system_service<'a>(env: &mut JNIEnv<'a>, service_name: &str) -> JObject<'
     .unwrap()
 }
 
-// Note: tried and failed to use libc
+/// Return the device's current IPv4 address for the HUD.
+///
+/// The HUD shows this via `set_hud_message()`. On HUAWEI phones acting as a
+/// hotspot, `WifiManager.getConnectionInfo().getIpAddress()` sometimes reports
+/// 0 even while `wlan0` still holds a live address. When that happens fall
+/// back to enumerating `java.net.NetworkInterface`, which reflects the real
+/// link regardless of the WiFi state machine.
+///
+/// IMPORTANT: every JNI call that can fail must clear its pending exception
+/// before the next JNI call, otherwise ART aborts the process at the following
+/// FindClass ("No pending exception expected"). All helpers below are written
+/// with that rule; never replace `.ok()?.x().ok()?` with `.unwrap()` here.
 pub fn local_ip() -> IpAddr {
     let vm = vm();
-    let mut env = vm.attach_current_thread().unwrap();
+    let mut env = match vm.attach_current_thread() {
+        Ok(env) => env,
+        Err(err) => {
+            warn!("local_ip: failed to attach JNI thread: {err}");
+            return IpAddr::V4(Ipv4Addr::UNSPECIFIED);
+        }
+    };
 
-    let wifi_manager = get_system_service(&mut env, "wifi");
+    // Primary: legacy WifiManager (works on all API levels we target).
+    if let Some(ip) = wifi_manager_ip(&mut env) {
+        warn!("local_ip: wifi manager -> {ip}");
+        return ip;
+    }
+
+    // Fallback: enumerate real network interfaces, skip loopback/IPv6.
+    if let Some(ip) = network_interface_ip(&mut env) {
+        warn!("local_ip: network interface -> {ip}");
+        return ip;
+    }
+
+    warn!("local_ip: all providers failed; using 0.0.0.0");
+    IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+}
+
+fn clear_exception(env: &mut JNIEnv) {
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_clear();
+    }
+}
+
+fn int_to_ipv4(ip_i32: i32) -> Option<IpAddr> {
+    let octets = ip_i32.to_le_bytes();
+    let ip = Ipv4Addr::new(octets[0], octets[1], octets[2], octets[3]);
+    if ip.is_unspecified() || ip.is_loopback() {
+        None
+    } else {
+        Some(IpAddr::V4(ip))
+    }
+}
+
+fn wifi_manager_ip(env: &mut JNIEnv) -> Option<IpAddr> {
+    let service = env.new_string("wifi").ok()?;
+    let wifi_manager = env
+        .call_method(
+            unsafe { JObject::from_raw(context()) },
+            "getSystemService",
+            "(Ljava/lang/String;)Ljava/lang/Object;",
+            &[(&service).into()],
+        )
+        .ok()?
+        .l()
+        .ok()?;
+    clear_exception(env);
+    if wifi_manager.is_null() {
+        return None;
+    }
+
     let wifi_info = env
         .call_method(
-            wifi_manager,
+            &wifi_manager,
             "getConnectionInfo",
             "()Landroid/net/wifi/WifiInfo;",
             &[],
         )
-        .unwrap()
+        .ok()?
         .l()
-        .unwrap();
-    let ip_i32 = env
-        .call_method(wifi_info, "getIpAddress", "()I", &[])
-        .unwrap()
-        .i()
-        .unwrap();
+        .ok()?;
+    clear_exception(env);
+    if wifi_info.is_null() {
+        return None;
+    }
 
-    let ip_arr = ip_i32.to_le_bytes();
+    let ip_i32 = match env.call_method(&wifi_info, "getIpAddress", "()I", &[]) {
+        Ok(value) => match value.i() {
+            Ok(ip) => ip,
+            Err(_) => {
+                clear_exception(env);
+                return None;
+            }
+        },
+        Err(_) => {
+            clear_exception(env);
+            return None;
+        }
+    };
+    clear_exception(env);
 
-    IpAddr::V4(Ipv4Addr::new(ip_arr[0], ip_arr[1], ip_arr[2], ip_arr[3]))
+    int_to_ipv4(ip_i32)
+}
+
+fn network_interface_ip(env: &mut JNIEnv) -> Option<IpAddr> {
+    let interfaces = env
+        .call_static_method(
+            "java/net/NetworkInterface",
+            "getNetworkInterfaces",
+            "()Ljava/util/Enumeration;",
+            &[],
+        )
+        .ok()?
+        .l()
+        .ok()?;
+    clear_exception(env);
+    if interfaces.is_null() {
+        return None;
+    }
+
+    loop {
+        let more = match env.call_method(&interfaces, "hasMoreElements", "()Z", &[]) {
+            Ok(v) => match v.z() {
+                Ok(more) => more,
+                Err(_) => {
+                    clear_exception(env);
+                    return None;
+                }
+            },
+            Err(_) => {
+                clear_exception(env);
+                return None;
+            }
+        };
+        clear_exception(env);
+        if !more {
+            break;
+        }
+
+        let interface = env
+            .call_method(&interfaces, "nextElement", "()Ljava/lang/Object;", &[])
+            .ok()?
+            .l()
+            .ok()?;
+        clear_exception(env);
+
+        let is_up = env
+            .call_method(&interface, "isUp", "()Z", &[])
+            .ok()?
+            .z()
+            .ok()?;
+        clear_exception(env);
+        let is_loopback = env
+            .call_method(&interface, "isLoopback", "()Z", &[])
+            .ok()?
+            .z()
+            .ok()?;
+        clear_exception(env);
+        if !is_up || is_loopback {
+            continue;
+        }
+
+        let addresses = env
+            .call_method(&interface, "getInetAddresses", "()Ljava/util/Enumeration;", &[])
+            .ok()?
+            .l()
+            .ok()?;
+        clear_exception(env);
+
+        loop {
+            let more = match env.call_method(&addresses, "hasMoreElements", "()Z", &[]) {
+                Ok(v) => match v.z() {
+                    Ok(more) => more,
+                    Err(_) => {
+                        clear_exception(env);
+                        break;
+                    }
+                },
+                Err(_) => {
+                    clear_exception(env);
+                    break;
+                }
+            };
+            clear_exception(env);
+            if !more {
+                break;
+            }
+
+            let address = env
+                .call_method(&addresses, "nextElement", "()Ljava/lang/Object;", &[])
+                .ok()?
+                .l()
+                .ok()?;
+            clear_exception(env);
+
+            // Only IPv4: check the concrete class name.
+            let class_obj = env
+                .call_method(&address, "getClass", "()Ljava/lang/Class;", &[])
+                .ok()?
+                .l()
+                .ok()?;
+            clear_exception(env);
+            let class_name = env
+                .call_method(&class_obj, "getName", "()Ljava/lang/String;", &[])
+                .ok()?
+                .l()
+                .ok()?;
+            clear_exception(env);
+            let name_str = env.get_string((&class_name).into()).ok()?;
+            clear_exception(env);
+            if !name_str.to_string_lossy().contains("Inet4Address") {
+                continue;
+            }
+
+            let host_address = env
+                .call_method(&address, "getHostAddress", "()Ljava/lang/String;", &[])
+                .ok()?
+                .l()
+                .ok()?;
+            clear_exception(env);
+            if host_address.is_null() {
+                continue;
+            }
+            let jstring = env.get_string((&host_address).into()).ok()?;
+            clear_exception(env);
+            if let Ok(ip) = jstring.to_string_lossy().parse::<Ipv4Addr>() {
+                if !ip.is_loopback() && !ip.is_unspecified() {
+                    return Some(IpAddr::V4(ip));
+                }
+            }
+        }
+    }
+
+    None
 }
 
 // This is needed to avoid wifi scans that disrupt streaming.

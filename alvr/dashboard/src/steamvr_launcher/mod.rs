@@ -26,6 +26,116 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 const DRIVER_KEY: &str = "driver_alvr_server";
 const BLOCKED_KEY: &str = "blocked_by_safe_mode";
 
+// A SteamVR runtime may ship its own `drivers/alvr_server` copy. SteamVR loads
+// built-in drivers before external ones and, on a name clash, SKIPS the
+// external driver entirely (see vrserver.log "Skipping duplicate external
+// driver alvr_server ..."). That leaves the server core dead even though the
+// freshly built driver is registered. We rename the bundled copy aside so our
+// external driver is the one SteamVR actually loads. Renaming (not deleting)
+// keeps the change reversible.
+const BUNDLED_DRIVER_DIR: &str = "alvr_server";
+const BUNDLED_DRIVER_DISABLED_SUFFIX: &str = ".disabled";
+const DRIVER_MANIFEST_NAME: &str = "driver.vrdrivermanifest";
+
+/// Result of reconciling a bundled ALVR driver that would shadow our own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BundledDriverStatus {
+    /// No conflicting bundled driver was found.
+    Absent,
+    /// A bundled driver was found and renamed aside; contains its old path.
+    Disabled(PathBuf),
+    /// A bundled driver was found but could not be disabled; contains the error.
+    Failed(String),
+}
+
+impl BundledDriverStatus {
+    pub fn is_healthy(&self) -> bool {
+        matches!(self, Self::Absent | Self::Disabled(_))
+    }
+
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Absent => "未发现抢名的内置旧驱动（外置驱动可正常加载）".into(),
+            Self::Disabled(path) => format!("已禁用抢名的内置旧驱动：{}", path.display()),
+            Self::Failed(err) => format!("禁用内置旧驱动失败：{err}"),
+        }
+    }
+}
+
+/// Look for an ALVR driver bundled inside the configured SteamVR runtime and
+/// rename it aside so it cannot shadow the external driver built alongside
+/// this dashboard. Safe to call repeatedly: once renamed, subsequent calls
+/// report `Absent`.
+pub fn reconcile_bundled_alvr_driver() -> BundledDriverStatus {
+    #[cfg(windows)]
+    {
+        let Some(runtime_root) = resolve_steamvr_runtime_root(&manual_steamvr_path()) else {
+            return BundledDriverStatus::Absent;
+        };
+
+        let bundled_dir = runtime_root.join("drivers").join(BUNDLED_DRIVER_DIR);
+        if !bundled_dir.is_dir() {
+            return BundledDriverStatus::Absent;
+        }
+
+        // Only touch a directory that really is an ALVR driver, not an
+        // unrelated folder that happens to share the name.
+        let manifest_path = bundled_dir.join(DRIVER_MANIFEST_NAME);
+        // driver.vrdrivermanifest has: "name" : "alvr_server" (the directory
+        // name, NOT the "driver_alvr_server" vrsettings key).
+        let is_alvr_driver = fs::read_to_string(&manifest_path)
+            .map(|text| {
+                text.contains("\"name\"")
+                    && text.contains(&format!("\"{BUNDLED_DRIVER_DIR}\""))
+            })
+            .unwrap_or(false);
+        if !is_alvr_driver {
+            return BundledDriverStatus::Absent;
+        }
+
+        let disabled_dir = runtime_root
+            .join("drivers")
+            .join(format!("{BUNDLED_DRIVER_DIR}{BUNDLED_DRIVER_DISABLED_SUFFIX}"));
+
+        // If a previous run already disabled a copy, append a counter instead
+        // of deleting anything (keep every rename reversible).
+        let mut target = disabled_dir.clone();
+        for counter in 1..100 {
+            if !target.exists() {
+                break;
+            }
+            target = runtime_root
+                .join("drivers")
+                .join(format!(
+                    "{BUNDLED_DRIVER_DIR}{BUNDLED_DRIVER_DISABLED_SUFFIX}.{counter}"
+                ));
+        }
+
+        match fs::rename(&bundled_dir, &target) {
+            Ok(()) => {
+                alvr_common::info!(
+                    "Disabled bundled ALVR driver: {} -> {}",
+                    bundled_dir.display(),
+                    target.display()
+                );
+                BundledDriverStatus::Disabled(bundled_dir)
+            }
+            Err(err) => {
+                alvr_common::warn!(
+                    "Failed to disable bundled ALVR driver {}: {err}",
+                    bundled_dir.display()
+                );
+                BundledDriverStatus::Failed(err.to_string())
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        BundledDriverStatus::Absent
+    }
+}
+
 // SteamVR path configured by the user in the game-library tab. Kept here so
 // every launch entry point uses the same value without threading it through
 // the whole UI. Mirrored to a sidecar file next to the executable because
@@ -205,6 +315,11 @@ impl Launcher {
         // Must run before driver registration and before SteamVR starts: it
         // creates/repairs openvrpaths.vrpath for standalone (no Steam) setups.
         ensure_standalone_openvr_paths();
+
+        // A bundled alvr_server copy inside the SteamVR runtime would win the
+        // name clash and make SteamVR skip our external driver (server core
+        // never starts). Disable it right before registration/launch.
+        reconcile_bundled_alvr_driver();
 
         let alvr_driver_dir = crate::get_filesystem_layout().openvr_driver_root_dir;
 

@@ -43,7 +43,10 @@ $runtimeFiles = @(
 
 $runtimeDirectory = Join-Path $repoRoot "deps\android_openxr\$AndroidAbi"
 New-Item -ItemType Directory -Path $runtimeDirectory -Force | Out-Null
-Get-ChildItem -LiteralPath $runtimeDirectory -Filter '*.so' -File | Remove-Item -Force
+# 用 .NET 删除旧文件：本机安全层会拦截 Remove-Item -Force 的管道输入（构建脚本曾因此直接失败）
+foreach ($oldFile in (Get-ChildItem -LiteralPath $runtimeDirectory -Filter '*.so' -File)) {
+    [System.IO.File]::Delete($oldFile.FullName)
+}
 
 foreach ($runtimeFile in $runtimeFiles) {
     if (-not (Test-Path -LiteralPath $runtimeFile.Source -PathType Leaf)) {

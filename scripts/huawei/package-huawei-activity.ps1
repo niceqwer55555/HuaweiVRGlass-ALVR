@@ -24,8 +24,10 @@ param(
     [switch]$SyncSourceManifest
 )
 
-$ErrorActionPreference = 'Stop'
-$PSNativeCommandUseErrorActionPreference = $true
+# 本机包装层会把 javac/d8 等 native 工具的 stderr（含普通警告）当终止错误；
+# 这里改为显式检查退出码，避免警告中断打包。
+$ErrorActionPreference = 'Continue'
+$PSNativeCommandUseErrorActionPreference = $false
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $clientRoot = Join-Path $repoRoot 'alvr\client_openxr'
 $buildRoot = Join-Path $repoRoot 'build'
@@ -84,7 +86,8 @@ New-Item -ItemType Directory -Path $classesRoot, $dexRoot, $nativeRoot, $manifes
 # DoF mode is declared to the Huawei VR service with this meta-data entry. Patch a copy of the
 # manifest so a normal build keeps using whatever is checked in.
 $packagedManifest = Join-Path $manifestBackupRoot 'AndroidManifest.xml'
-$manifestText = Get-Content -LiteralPath $manifest -Raw
+# PS 5.1 的 Get-Content 默认按 ANSI(GBK) 解码，会把 UTF-8 中文 label 读成乱码；必须显式 UTF-8。
+$manifestText = [System.IO.File]::ReadAllText($manifest, [System.Text.Encoding]::UTF8)
 if ($manifestText -notmatch 'com\.huawei\.vr\.application\.freeDegree') {
     throw "manifest 缺少 com.huawei.vr.application.freeDegree 声明：$manifest"
 }
@@ -103,7 +106,11 @@ if ($patchedManifestText -eq $manifestText) {
 } else {
     Write-Host "manifest freeDegree -> $FreeDegree"
 }
-Set-Content -LiteralPath $packagedManifest -Value $patchedManifestText -NoNewline -Encoding UTF8
+[System.IO.File]::WriteAllText(
+    $packagedManifest,
+    $patchedManifestText,
+    (New-Object System.Text.UTF8Encoding($false))
+)
 if ($SyncSourceManifest) {
     Copy-Item -LiteralPath $manifest "$manifest.bak.$(Get-Date -Format yyyyMMdd_HHmmss)" -Force
     Set-Content -LiteralPath $manifest -Value $patchedManifestText -NoNewline -Encoding UTF8
@@ -160,6 +167,9 @@ if ($generatedJavaSources.Count -eq 0) {
     -d $classesRoot `
     $javaSources `
     $generatedJavaSources
+if ($LASTEXITCODE -ne 0) {
+    throw "javac 编译华为 Activity 失败，退出码 $LASTEXITCODE"
+}
 
 $activityJar = Join-Path $workRoot 'huawei-activity.jar'
 & (Join-Path $JavaHome 'bin\jar.exe') cf $activityJar -C $classesRoot .

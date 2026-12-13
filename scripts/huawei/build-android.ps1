@@ -51,7 +51,11 @@ Push-Location $repoRoot
 try {
     & (Join-Path $PSScriptRoot 'prepare-huawei-openxr.ps1') -SdkRoot (Join-Path $sdkRoot 'hvrsdk-openxr-3.5.0.79')
 
-    rustup target add armv7-linux-androideabi
+    # 只在 target 缺失时调用 rustup：本机包装层会把 rustup 的 "up to date" stderr 当终止错误。
+    $installedTargets = @(rustup target list --installed)
+    if ($installedTargets -notcontains 'armv7-linux-androideabi') {
+        rustup target add armv7-linux-androideabi
+    }
 
     if (-not (Get-Command cargo-apk -ErrorAction SilentlyContinue)) {
         if ($SkipToolInstall) {
@@ -64,7 +68,17 @@ try {
     if ($Configuration -eq 'Release') {
         $buildArguments += '--release'
     }
+    # cargo/rustup 会把进度信息写到 stderr；本机包装层会把 native stderr 当终止错误。
+    # 临时放开错误偏好，随后用退出码显式判断失败。
+    $ErrorActionPreference = 'Continue'
+    $PSNativeCommandUseErrorActionPreference = $false
     & $tc.CargoExe @buildArguments
+    $cargoExitCode = $LASTEXITCODE
+    $ErrorActionPreference = 'Stop'
+    $PSNativeCommandUseErrorActionPreference = $true
+    if ($cargoExitCode -ne 0) {
+        throw "cargo xtask build-client 失败，退出码 $cargoExitCode"
+    }
 
     $sourceApk = Join-Path $repoRoot 'build\alvr_client_android\alvr_client_android.apk'
     if (-not (Test-Path -LiteralPath $sourceApk -PathType Leaf)) {

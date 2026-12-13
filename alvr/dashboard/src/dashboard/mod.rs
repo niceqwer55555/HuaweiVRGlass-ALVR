@@ -221,7 +221,13 @@ impl Dashboard {
             #[cfg(not(target_arch = "wasm32"))]
             game_library_tab: components::GameLibraryTab::new(steamvr_path, steam_root),
             #[cfg(not(target_arch = "wasm32"))]
-            installation_tab: components::InstallationTab::new(),
+            installation_tab: {
+                let mut tab = components::InstallationTab::new();
+                tab.set_bundled_driver_status(
+                    crate::steamvr_launcher::reconcile_bundled_alvr_driver(),
+                );
+                tab
+            },
             logs_tab: LogsTab::new(),
             notification_bar: NotificationBar::new(),
             setup_wizard: SetupWizard::new(),
