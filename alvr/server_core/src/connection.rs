@@ -1346,13 +1346,14 @@ fn connection_pipeline(
                         }
 
                         if let Some(manager) = &mut controller_button_mapping_manager {
-                            // Gate the Huawei orig-native client's resting-thumbstick bug: when a
-                            // stick is released (touch=false) its so reports ±0.707 full deflection
-                            // instead of center. Force x/y back to 0 so games see a neutral stick.
-                            // Raw entries above are still logged untouched for diagnostics.
-                            let gated_entries = manager.gate_resting_thumbsticks(&entries);
-
-                            let button_entries = gated_entries
+                            // Pass client thumbstick axes straight through. The Huawei client now
+                            // handles resting-stick centering itself in normalize_thumbstick()
+                            // (deadzone) and reports real axis values for aim/select; the old
+                            // server-side touch gate is removed because Huawei reports
+                            // thumbstick/touch=false permanently, which wrongly zeroed the
+                            // stick while the player was actively selecting a teleport landing
+                            // point.
+                            let button_entries = entries
                                 .iter()
                                 .flat_map(|entry| manager.map_button(entry))
                                 .collect::<Vec<_>>();

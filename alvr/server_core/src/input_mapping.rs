@@ -550,75 +550,6 @@ pub struct ButtonMappingManager {
     mappings: HashMap<u64, Vec<BindingTarget>>,
     binary_source_states: HashMap<u64, bool>,
     hysteresis_states: HashMap<u64, HashMap<u64, bool>>,
-    // Last seen thumbstick/touch state per hand. Used to gate the Huawei orig-native client's
-    // resting-thumbstick bug (see gate_resting_thumbsticks). Missing entry means "touched" so
-    // controllers that never report touch keep their original behaviour.
-    thumbstick_touch_state: HashMap<u64, bool>,
-}
-
-impl ButtonMappingManager {
-    /// Gate the Huawei orig-native client's resting-thumbstick bug.
-    ///
-    /// The stock Huawei client `.so` normalizes thumbstick raw values assuming a 0.5 center. When
-    /// the stick is released the runtime reports raw `(0, 0)`, which that code turns into
-    /// `(-0.707, +0.707)` (= -√2/2, +√2/2) — a full diagonal deflection. Games then read a
-    /// "stick pushed to the corner" every frame and locomotion/toggle logic breaks. This is
-    /// confirmed by the client log: with `touch=false`, x/y stay at ±0.70710677 for minutes.
-    ///
-    /// The client `.so` cannot be rebuilt, so fix it here: when a hand's thumbstick is explicitly
-    /// reported as not touched, force that hand's x/y to 0. Touch state is tracked across frames
-    /// because the client only sends the touch event when it changes. Controllers that never send
-    /// touch are left untouched (default = touched).
-    pub fn gate_resting_thumbsticks(&mut self, entries: &[ButtonEntry]) -> Vec<ButtonEntry> {
-        // Refresh touch state first: the touch entry may appear anywhere in the batch.
-        for entry in entries {
-            if let ButtonValue::Binary(value) = entry.value {
-                if entry.path_id == *LEFT_THUMBSTICK_TOUCH_ID
-                    || entry.path_id == *RIGHT_THUMBSTICK_TOUCH_ID
-                {
-                    self.thumbstick_touch_state.insert(entry.path_id, value);
-                }
-            }
-        }
-
-        let left_touched = *self
-            .thumbstick_touch_state
-            .get(&*LEFT_THUMBSTICK_TOUCH_ID)
-            .unwrap_or(&true);
-        let right_touched = *self
-            .thumbstick_touch_state
-            .get(&*RIGHT_THUMBSTICK_TOUCH_ID)
-            .unwrap_or(&true);
-
-        entries
-            .iter()
-            .map(|entry| {
-                let gated = if entry.path_id == *LEFT_THUMBSTICK_X_ID
-                    || entry.path_id == *LEFT_THUMBSTICK_Y_ID
-                {
-                    !left_touched
-                } else if entry.path_id == *RIGHT_THUMBSTICK_X_ID
-                    || entry.path_id == *RIGHT_THUMBSTICK_Y_ID
-                {
-                    !right_touched
-                } else {
-                    false
-                };
-
-                if gated {
-                    ButtonEntry {
-                        path_id: entry.path_id,
-                        value: ButtonValue::Scalar(0.0),
-                    }
-                } else {
-                    ButtonEntry {
-                        path_id: entry.path_id,
-                        value: entry.value,
-                    }
-                }
-            })
-            .collect()
-    }
 }
 
 impl ButtonMappingManager {
@@ -632,7 +563,6 @@ impl ButtonMappingManager {
             mappings: automatic_bindings(source, &button_set, button_mapping_config),
             binary_source_states: HashMap::new(),
             hysteresis_states: HashMap::new(),
-            thumbstick_touch_state: HashMap::new(),
         }
     }
 
@@ -662,7 +592,6 @@ impl ButtonMappingManager {
             mappings,
             binary_source_states: HashMap::new(),
             hysteresis_states: HashMap::new(),
-            thumbstick_touch_state: HashMap::new(),
         }
     }
 
@@ -751,119 +680,5 @@ impl ButtonMappingManager {
         }
 
         destination_buttons
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn scalar(path_id: u64, value: f32) -> ButtonEntry {
-        ButtonEntry {
-            path_id,
-            value: ButtonValue::Scalar(value),
-        }
-    }
-
-    fn binary(path_id: u64, value: bool) -> ButtonEntry {
-        ButtonEntry {
-            path_id,
-            value: ButtonValue::Binary(value),
-        }
-    }
-
-    fn manager() -> ButtonMappingManager {
-        ButtonMappingManager::new_manual(&[])
-    }
-
-    fn find<'a>(entries: &'a [ButtonEntry], path_id: u64) -> Option<&'a ButtonEntry> {
-        entries.iter().find(|e| e.path_id == path_id)
-    }
-
-    fn scalar_value(entries: &[ButtonEntry], path_id: u64) -> f32 {
-        match find(entries, path_id).unwrap().value {
-            ButtonValue::Scalar(v) => v,
-            _ => panic!("expected scalar"),
-        }
-    }
-
-    #[test]
-    fn resting_thumbstick_is_gated_to_center_when_not_touched() {
-        let mut m = manager();
-        let entries = vec![
-            binary(*LEFT_THUMBSTICK_TOUCH_ID, false),
-            scalar(*LEFT_THUMBSTICK_X_ID, -0.70710677),
-            scalar(*LEFT_THUMBSTICK_Y_ID, 0.70710677),
-        ];
-        let gated = m.gate_resting_thumbsticks(&entries);
-
-        assert_eq!(scalar_value(&gated, *LEFT_THUMBSTICK_X_ID), 0.0);
-        assert_eq!(scalar_value(&gated, *LEFT_THUMBSTICK_Y_ID), 0.0);
-    }
-
-    #[test]
-    fn touched_thumbstick_values_pass_through() {
-        let mut m = manager();
-        let entries = vec![
-            binary(*RIGHT_THUMBSTICK_TOUCH_ID, true),
-            scalar(*RIGHT_THUMBSTICK_X_ID, -0.58),
-            scalar(*RIGHT_THUMBSTICK_Y_ID, 0.81),
-        ];
-        let gated = m.gate_resting_thumbsticks(&entries);
-
-        assert_eq!(scalar_value(&gated, *RIGHT_THUMBSTICK_X_ID), -0.58);
-        assert_eq!(scalar_value(&gated, *RIGHT_THUMBSTICK_Y_ID), 0.81);
-    }
-
-    #[test]
-    fn touch_state_is_tracked_across_frames() {
-        let mut m = manager();
-        // Frame 1: touch goes false together with a stuck-deflection reading.
-        let frame1 = vec![
-            binary(*LEFT_THUMBSTICK_TOUCH_ID, false),
-            scalar(*LEFT_THUMBSTICK_X_ID, -0.70710677),
-        ];
-        let gated1 = m.gate_resting_thumbsticks(&frame1);
-        assert_eq!(scalar_value(&gated1, *LEFT_THUMBSTICK_X_ID), 0.0);
-
-        // Frame 2: no touch event, but the x/y value keeps arriving -> still gated.
-        let frame2 = vec![scalar(*LEFT_THUMBSTICK_X_ID, -0.70710677)];
-        let gated2 = m.gate_resting_thumbsticks(&frame2);
-        assert_eq!(scalar_value(&gated2, *LEFT_THUMBSTICK_X_ID), 0.0);
-
-        // Frame 3: touch comes back -> real values pass through again.
-        let frame3 = vec![
-            binary(*LEFT_THUMBSTICK_TOUCH_ID, true),
-            scalar(*LEFT_THUMBSTICK_X_ID, 0.42),
-        ];
-        let gated3 = m.gate_resting_thumbsticks(&frame3);
-        assert_eq!(scalar_value(&gated3, *LEFT_THUMBSTICK_X_ID), 0.42);
-    }
-
-    #[test]
-    fn controllers_without_touch_events_are_not_affected() {
-        let mut m = manager();
-        // No touch entry at all: default is "touched", so values must pass through unchanged.
-        let entries = vec![scalar(*LEFT_THUMBSTICK_X_ID, 0.33)];
-        let gated = m.gate_resting_thumbsticks(&entries);
-
-        assert_eq!(scalar_value(&gated, *LEFT_THUMBSTICK_X_ID), 0.33);
-    }
-
-    #[test]
-    fn non_thumbstick_buttons_are_never_gated() {
-        let mut m = manager();
-        let entries = vec![
-            binary(*LEFT_THUMBSTICK_TOUCH_ID, false),
-            binary(*RIGHT_A_CLICK_ID, true),
-            scalar(*RIGHT_TRIGGER_VALUE_ID, 0.5),
-        ];
-        let gated = m.gate_resting_thumbsticks(&entries);
-
-        assert!(matches!(
-            find(&gated, *RIGHT_A_CLICK_ID).unwrap().value,
-            ButtonValue::Binary(true)
-        ));
-        assert_eq!(scalar_value(&gated, *RIGHT_TRIGGER_VALUE_ID), 0.5);
     }
 }
