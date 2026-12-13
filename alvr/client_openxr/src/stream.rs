@@ -19,7 +19,8 @@ use alvr_graphics::{
     compute_target_view_resolution, foveated_encoding_shader_constants, GraphicsContext,
     StreamRenderer, StreamViewParams,
 };
-use alvr_packets::{FaceData, RealTimeConfig, StreamConfig};
+use alvr_packets::{ButtonValue, FaceData, RealTimeConfig, StreamConfig};
+use std::collections::HashMap;
 use alvr_session::{
     ClientsideFoveationConfig, ClientsideFoveationMode, ClientsidePostProcessingConfig, CodecType,
     FoveatedEncodingConfig, MediacodecProperty, PassthroughMode, UpscalingConfig,
@@ -119,6 +120,8 @@ struct StreamInputState {
     last_palm_poses: [Pose; 2],
     last_view_params: [ViewParams; 2],
     view_config_sent: bool,
+    // 华为 runtime 不设置 changed_since_last_sync，用它缓存上一帧上报的按键值来自行判断变化。
+    last_button_values: HashMap<u64, ButtonValue>,
 }
 
 enum StreamRendererBackend {
@@ -804,7 +807,12 @@ fn poll_stream_inputs(
         face_data,
     );
 
-    let button_entries = interaction::update_buttons(xr_session, platform, &int_ctx.button_actions);
+    let button_entries = interaction::update_buttons(
+        xr_session,
+        platform,
+        &int_ctx.button_actions,
+        &mut state.last_button_values,
+    );
     if !button_entries.is_empty() {
         core_ctx.send_buttons(button_entries);
     }

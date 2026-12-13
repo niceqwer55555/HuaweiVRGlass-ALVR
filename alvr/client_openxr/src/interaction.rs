@@ -1344,6 +1344,7 @@ pub fn update_buttons(
     xr_session: &xr::Session<xr::OpenGlEs>,
     platform: Platform,
     button_actions: &HashMap<u64, ButtonAction>,
+    last_button_values: &mut HashMap<u64, ButtonValue>,
 ) -> Vec<ButtonEntry> {
     let mut button_entries = Vec::with_capacity(2);
     for (id, action) in button_actions {
@@ -1356,10 +1357,19 @@ pub fn update_buttons(
                     continue;
                 };
 
-                if state.changed_since_last_sync {
+                let value = ButtonValue::Binary(state.current_state);
+                // 华为 runtime 不设置 changed_since_last_sync（恒为 false），依赖它会让
+                // 所有 Binary 按键永远不上报。改用客户端缓存的 last value 自行判断变化。
+                let changed = if platform.is_huawei() {
+                    last_button_values.get(id) != Some(&value)
+                } else {
+                    state.changed_since_last_sync
+                };
+                if changed {
+                    last_button_values.insert(*id, value);
                     button_entries.push(ButtonEntry {
                         path_id: *id,
-                        value: ButtonValue::Binary(state.current_state),
+                        value,
                     });
                 }
             }
@@ -1380,10 +1390,17 @@ pub fn update_buttons(
                     continue;
                 };
 
-                if state.changed_since_last_sync {
+                let value = ButtonValue::Scalar(state.current_state);
+                let changed = if platform.is_huawei() {
+                    last_button_values.get(id) != Some(&value)
+                } else {
+                    state.changed_since_last_sync
+                };
+                if changed {
+                    last_button_values.insert(*id, value);
                     button_entries.push(ButtonEntry {
                         path_id: *id,
-                        value: ButtonValue::Scalar(state.current_state),
+                        value,
                     });
                 }
             }
@@ -1397,6 +1414,7 @@ pub fn update_buttons(
             *LEFT_THUMBSTICK_X_ID,
             *LEFT_THUMBSTICK_Y_ID,
             *LEFT_THUMBSTICK_TOUCH_ID,
+            last_button_values,
             &mut button_entries,
         );
         append_huawei_thumbstick_entries(
@@ -1405,6 +1423,7 @@ pub fn update_buttons(
             *RIGHT_THUMBSTICK_X_ID,
             *RIGHT_THUMBSTICK_Y_ID,
             *RIGHT_THUMBSTICK_TOUCH_ID,
+            last_button_values,
             &mut button_entries,
         );
     }
@@ -1460,6 +1479,7 @@ fn append_huawei_thumbstick_entries(
     x_id: u64,
     y_id: u64,
     touch_id: u64,
+    last_button_values: &mut HashMap<u64, ButtonValue>,
     button_entries: &mut Vec<ButtonEntry>,
 ) {
     let Some(ButtonAction::Scalar {
@@ -1497,35 +1517,33 @@ fn append_huawei_thumbstick_entries(
             .unwrap_or(true),
         _ => true,
     };
-    if !touched {
+
+    // 与 Binary/Scalar 一致：华为 runtime 的 changed_since_last_sync 恒为 false，
+    // 这里统一用 last value 缓存判断 x/y 是否变化，避免静止满偏的同时不漏掉真实位移。
+    let (x, y) = if touched {
+        huawei_input::normalize_thumbstick(x_state.current_state, y_state.current_state)
+    } else {
+        (0.0, 0.0)
+    };
+
+    let x_value = ButtonValue::Scalar(x);
+    let y_value = ButtonValue::Scalar(y);
+    let x_changed = last_button_values.get(&x_id) != Some(&x_value);
+    let y_changed = last_button_values.get(&y_id) != Some(&y_value);
+    if x_changed || y_changed {
+        last_button_values.insert(x_id, x_value);
+        last_button_values.insert(y_id, y_value);
         button_entries.extend([
             ButtonEntry {
                 path_id: x_id,
-                value: ButtonValue::Scalar(0.0),
+                value: x_value,
             },
             ButtonEntry {
                 path_id: y_id,
-                value: ButtonValue::Scalar(0.0),
+                value: y_value,
             },
         ]);
-        return;
     }
-
-    if !x_state.changed_since_last_sync && !y_state.changed_since_last_sync {
-        return;
-    }
-
-    let (x, y) = huawei_input::normalize_thumbstick(x_state.current_state, y_state.current_state);
-    button_entries.extend([
-        ButtonEntry {
-            path_id: x_id,
-            value: ButtonValue::Scalar(x),
-        },
-        ButtonEntry {
-            path_id: y_id,
-            value: ButtonValue::Scalar(y),
-        },
-    ]);
 }
 
 pub fn get_eye_gazes(

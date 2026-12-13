@@ -237,7 +237,7 @@ pub struct BatteryInfo {
     pub is_plugged: bool,
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 pub enum ButtonValue {
     Binary(bool),
     Scalar(f32),
