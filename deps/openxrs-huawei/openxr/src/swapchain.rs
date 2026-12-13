@@ -70,11 +70,18 @@ impl<G: Graphics> Swapchain<G> {
     /// Determine the index of the next image to render to in the swapchain image array
     #[inline]
     pub fn acquire_image(&mut self) -> Result<u32> {
+        // Huawei's legacy runtime validates this structure pointer and rejects null with
+        // ERROR_VALIDATION_FAILURE.
+        let info = sys::SwapchainImageAcquireInfo {
+            ty: sys::SwapchainImageAcquireInfo::TYPE,
+            next: ptr::null(),
+        };
+
         let mut out = 0;
         unsafe {
             cvt((self.fp().acquire_swapchain_image)(
                 self.as_raw(),
-                ptr::null(),
+                &info,
                 &mut out,
             ))?;
         }
@@ -107,11 +114,16 @@ impl<G: Graphics> Swapchain<G> {
             self.waited,
             "wait_image must be called before release_image"
         );
+
+        // Huawei's legacy runtime validates this structure pointer and rejects null with
+        // ERROR_VALIDATION_FAILURE.
+        let info = sys::SwapchainImageReleaseInfo {
+            ty: sys::SwapchainImageReleaseInfo::TYPE,
+            next: ptr::null(),
+        };
+
         unsafe {
-            cvt((self.fp().release_swapchain_image)(
-                self.as_raw(),
-                ptr::null(),
-            ))?;
+            cvt((self.fp().release_swapchain_image)(self.as_raw(), &info))?;
         }
         self.waited = false;
         Ok(())

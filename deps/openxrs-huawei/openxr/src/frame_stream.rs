@@ -90,8 +90,15 @@ impl<G: Graphics> FrameStream<G> {
     /// Indicate that graphics device work is beginning
     #[inline]
     pub fn begin(&mut self) -> Result<()> {
+        // Huawei's legacy runtime rejects a null XrFrameBeginInfo with ERROR_VALIDATION_FAILURE.
+        // A properly initialized structure is also required by the OpenXR specification.
+        let info = sys::FrameBeginInfo {
+            ty: sys::FrameBeginInfo::TYPE,
+            next: ptr::null(),
+        };
+
         unsafe {
-            cvt((self.fp().begin_frame)(self.session.as_raw(), ptr::null()))?;
+            cvt((self.fp().begin_frame)(self.session.as_raw(), &info))?;
         }
         Ok(())
     }
