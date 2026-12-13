@@ -1413,7 +1413,6 @@ pub fn update_buttons(
             button_actions,
             *LEFT_THUMBSTICK_X_ID,
             *LEFT_THUMBSTICK_Y_ID,
-            *LEFT_THUMBSTICK_TOUCH_ID,
             last_button_values,
             &mut button_entries,
         );
@@ -1422,7 +1421,6 @@ pub fn update_buttons(
             button_actions,
             *RIGHT_THUMBSTICK_X_ID,
             *RIGHT_THUMBSTICK_Y_ID,
-            *RIGHT_THUMBSTICK_TOUCH_ID,
             last_button_values,
             &mut button_entries,
         );
@@ -1478,7 +1476,6 @@ fn append_huawei_thumbstick_entries(
     button_actions: &HashMap<u64, ButtonAction>,
     x_id: u64,
     y_id: u64,
-    touch_id: u64,
     last_button_values: &mut HashMap<u64, ButtonValue>,
     button_entries: &mut Vec<ButtonEntry>,
 ) {
@@ -1503,28 +1500,17 @@ fn append_huawei_thumbstick_entries(
         return;
     };
 
-    // 华为 runtime 在摇杆未被触摸时上报 raw=(0,0)，normalize_thumbstick 以 0.5 为中心会把它
-    // 算成 (-0.707,+0.707) 的静止满偏，导致游戏每帧读到"摇杆推到底"而无法移动。
-    // 参考华为 PC VR 助手（原生驱动只在触摸时上报摇杆位移）的行为：未触摸时强制归零，
-    // 从客户端源头消除静止满偏。读不到 touch 状态时保守地按"已触摸"处理，避免误杀正常输入。
-    let touched = match button_actions.get(&touch_id) {
-        Some(ButtonAction::Binary {
-            action,
-            subaction_path,
-        }) => action
-            .state(xr_session, *subaction_path)
-            .map(|state| state.current_state)
-            .unwrap_or(true),
-        _ => true,
-    };
-
+    // 摇杆用于「选落点」：玩家推动摇杆时，normalize_thumbstick 会把偏离中心(0.5)的位移
+    // 如实上报，游戏据此画出瞬移抛物线的落点；再扣扳机确认移动。
+    //
+    // 静止满偏问题由 normalize_thumbstick 自带的 deadzone(0.12) 解决：华为静止 raw≈(0.49,
+    // 0.46)，归一化后幅度≈0.08 < 0.12，自动归零。此前额外加的 thumbstick/touch 门控是
+    // 多余且有害的——华为 runtime 真机日志恒为 touched:000000，门控会把「正在推动选点」
+    // 的摇杆也强制归零，导致落点选不了、移动曲线画不出来。故移除该门控，只按轴值上报。
+    //
     // 与 Binary/Scalar 一致：华为 runtime 的 changed_since_last_sync 恒为 false，
-    // 这里统一用 last value 缓存判断 x/y 是否变化，避免静止满偏的同时不漏掉真实位移。
-    let (x, y) = if touched {
-        huawei_input::normalize_thumbstick(x_state.current_state, y_state.current_state)
-    } else {
-        (0.0, 0.0)
-    };
+    // 这里用 last value 缓存判断 x/y 是否变化，静止不重复上报、真实位移不漏报。
+    let (x, y) = huawei_input::normalize_thumbstick(x_state.current_state, y_state.current_state);
 
     let x_value = ButtonValue::Scalar(x);
     let y_value = ButtonValue::Scalar(y);
