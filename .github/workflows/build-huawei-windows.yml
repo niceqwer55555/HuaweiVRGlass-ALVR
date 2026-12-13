@@ -306,12 +306,25 @@ jobs:
       # 该脚本会从 crates.io 重新下载官方 openxr 覆盖 deps/openxrs-huawei，丢掉华为定制扩展
       # （FaceTracking2FB 等），导致客户端编译失败。占位 crate 已 git add -f 入库，checkout 即有。
 
-      - name: 编译 ARMv7 原生库（含摇门控 + 首帧重试，不 strip）
+      - name: 编译 ARMv7 原生库（含摇门控 + 首帧修复，不 strip）
         run: |
           bash alvr/client_openxr/scripts/build_native.sh
-          echo "=== 确认 so 含首帧重试 + 摇杆门控逻辑 ==="
-          strings target/armv7-linux-androideabi/release/libalvr_client_openxr.so \
-            | grep -F "xrBeginFrame failed" || { echo "::error title=首帧重试逻辑缺失::so 中未找到 xrBeginFrame failed 字符串"; exit 1; }
+          SO=target/armv7-linux-androideabi/release/libalvr_client_openxr.so
+          echo "=== 确认 so 为自编译华为版（含华为交互绑定 + 诊断逻辑）==="
+          # 校验锚点取自当前源码中稳定存在的字符串常量/导出符号：
+          #   1) JNI 入口（证明是自编译 so，非空壳/原版占位）
+          #   2) 华为 6DoF controller profile 路径（证明华为交互绑定编译进去）
+          #   3) HVR-DIAG 诊断日志标签（证明华为定制运行时逻辑编译进去）
+          # 注意：不再校验 "xrBeginFrame failed"。该字符串来自已删除的旧重试逻辑
+          # （见 lib.rs：华为运行时下 20 次重试全部 VALIDATION_FAILURE 导致黑屏），
+          # 首帧修复现为 deps/openxrs-huawei 传有效结构体，不产生该日志字符串。
+          strings "$SO" | grep -qF "Java_com_lht_huaweivr_alvr_HuaweiVrActivity_nativeStart" \
+            || { echo "::error title=JNI入口缺失::so 中未找到华为 JNI nativeStart 符号"; exit 1; }
+          strings "$SO" | grep -qF "/interaction_profiles/huawei/6dof_controller" \
+            || { echo "::error title=华为交互绑定缺失::so 中未找到华为 6DoF controller profile"; exit 1; }
+          strings "$SO" | grep -qF "HVR-DIAG" \
+            || { echo "::error title=华为诊断逻辑缺失::so 中未找到 HVR-DIAG 标签"; exit 1; }
+          echo "全部校验通过：自编译华为 so 关键逻辑齐全"
 
       - name: 打包华为框架 APK
         id: apk
