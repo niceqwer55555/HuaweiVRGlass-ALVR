@@ -251,10 +251,20 @@ impl GameLibraryTab {
             .and_then(|install| steam_library::list_shortcuts(install).ok())
             .unwrap_or_default();
 
+        // Recover games registered in SteamVR from a previous install: the local
+        // game_library.json is lost when a newer release is extracted elsewhere,
+        // but the manifest registrations live in the stable openvrpaths.vrpath.
+        let mut games = game_library::load_games();
+        let synced = game_library::sync_registered_games(&games);
+        if !synced.is_empty() {
+            games.extend(synced);
+            game_library::save_games(&games);
+        }
+
         Self {
             steamvr_path,
             steam_root,
-            games: game_library::load_games(),
+            games,
             game_name: String::new(),
             game_exe: String::new(),
             game_args: String::new(),

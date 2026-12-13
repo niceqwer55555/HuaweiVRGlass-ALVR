@@ -52,6 +52,87 @@ pub fn save_games(games: &[LocalGame]) {
     }
 }
 
+/// Parse one SteamVR app manifest into a `LocalGame`. Returns `None` for
+/// anything that is not one of our own (`local.*`) binary-launch manifests.
+fn game_from_manifest(value: &serde_json::Value) -> Option<LocalGame> {
+    let app = value.get("applications")?.get(0)?;
+
+    // Only import our own game manifests, never Steam's bundle.
+    let app_key = app.get("app_key")?.as_str()?;
+    if !app_key.starts_with("local.") {
+        return None;
+    }
+
+    let name = app
+        .get("strings")?
+        .get("en_us")?
+        .get("name")?
+        .as_str()?;
+    let exe = app.get("binary_path_windows")?.as_str()?;
+    let args = app
+        .get("arguments")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_owned();
+
+    Some(LocalGame {
+        name: name.to_owned(),
+        exe: exe.to_owned(),
+        args,
+    })
+}
+
+/// Rebuild the local game list from the `.vrmanifest` files already registered
+/// in SteamVR's `openvrpaths.vrpath`.
+///
+/// `game_library.json` and `vrapps/` live next to the dashboard executable, so
+/// extracting a newer release into a different folder loses both. The manifest
+/// registrations, however, live in the stable `openvrpaths.vrpath` (under
+/// `%LOCALAPPDATA%` on Windows) and keep pointing at the games. On startup we
+/// read those registrations back so games added in a previous install show up
+/// again in the new one.
+///
+/// Only manifests with an `app_key` starting with `local.` are imported, so the
+/// Steam client's own `steamapps.vrmanifest` (hundreds of unrelated apps) is
+/// never pulled in. Duplicates are detected by executable path.
+pub fn sync_registered_games(local: &[LocalGame]) -> Vec<LocalGame> {
+    let Ok(openvr_paths) = alvr_server_io::load_openvr_paths_json() else {
+        return Vec::new();
+    };
+
+    let app_paths = alvr_server_io::from_openvr_paths(
+        openvr_paths.get("apps").unwrap_or(&serde_json::Value::Null),
+    );
+
+    let mut synced: Vec<LocalGame> = Vec::new();
+    for manifest_path in app_paths {
+        let Ok(text) = fs::read_to_string(&manifest_path) else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+            continue;
+        };
+
+        let Some(game) = game_from_manifest(&value) else {
+            continue;
+        };
+
+        // Skip anything already in the local list (match by exe path).
+        let exe_key = |s: &str| s.trim().trim_matches('"').to_lowercase();
+        let duplicate = local
+            .iter()
+            .any(|g| exe_key(&g.exe) == exe_key(&game.exe))
+            || synced
+                .iter()
+                .any(|g| exe_key(&g.exe) == exe_key(&game.exe));
+        if !duplicate {
+            synced.push(game);
+        }
+    }
+
+    synced
+}
+
 fn split_args(args: &str) -> Vec<String> {
     let mut result = Vec::new();
     let mut current = String::new();
@@ -314,8 +395,39 @@ pub fn register_with_steamvr(runtime_root: &Path, game: &LocalGame) -> Result<()
 
 #[cfg(test)]
 mod tests {
-    use super::{manifest_json, manifest_slug, split_args, strip_verbatim_prefix, LocalGame};
+    use super::{
+        game_from_manifest, manifest_json, manifest_slug, split_args, strip_verbatim_prefix,
+        LocalGame,
+    };
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn parses_our_game_manifest() {
+        let game = LocalGame {
+            name: "节奏光剑".into(),
+            exe: r"D:\Games\Beat Saber\Beat Saber.exe".into(),
+            args: "-vr -windowed".into(),
+        };
+        let value = manifest_json(&game, "local.game-1234", Path::new(&game.exe));
+        let parsed = game_from_manifest(&value).expect("should parse our manifest");
+        assert_eq!(parsed.name, game.name);
+        assert_eq!(parsed.args, game.args);
+        assert!(parsed.exe.ends_with("Beat Saber.exe"));
+    }
+
+    #[test]
+    fn ignores_non_local_manifests() {
+        // Steam's own bundle uses non-`local.` app keys and must not be imported.
+        let value = serde_json::json!({
+            "applications": [{
+                "app_key": "steam.app.1234560",
+                "binary_path_windows": r"C:\Program Files\Steam\steam.exe",
+                "arguments": "",
+                "strings": { "en_us": { "name": "Some Steam Game" } }
+            }]
+        });
+        assert!(game_from_manifest(&value).is_none());
+    }
 
     #[test]
     fn splits_quoted_arguments() {
