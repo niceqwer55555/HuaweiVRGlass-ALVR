@@ -5,7 +5,7 @@ name: Build Huawei VR Glass ALVR
 #
 # 产物：
 #   - Windows 串流服务端（--gpl 内置 x264 软编 + NVENC 修复 + 华为配置脚本）
-#   - Android 华为魔改客户端（内置 tag1.0 orig-native 原版可用 APK，不再自编译/裁剪）
+#   - Android 华为魔改客户端（自编译 so：含摇杆 touch 门控 + 首帧重试，不 strip）
 #   - 源代码压缩包（git archive，文件名带 tag）
 #
 # 触发：
@@ -265,34 +265,61 @@ jobs:
           path: ${{ steps.stage.outputs.zip }}
           if-no-files-found: error
 
-  # ── 客户端：华为魔改 Android APK（原版可用包）───────────────────────────────
-  # 【重要】客户端不再从源码自编译 —— 自编译 so 与华为 fork 不等价，实测进 VR
-  # 首帧被拒/闪退/无双目。唯一可用客户端 = tag 1.0 的 orig-native APK（原版
-  # 8-15 so SHA256 80068d91...02bd8 + dex 重新打包，仅 armeabi-v7a），已作为
-  # 二进制资产内置在 assets/HuaweiVRGlass-armv7.apk（SHA256 e5bac471...06be3b）。
-  # 本 job 只校验 SHA256 后原样复制上传，不再跑 NDK/cargo/strip。
+  # ── 客户端：华为魔改 Android APK（自编译 so，含按键映射修复）─────────────────
+  # 从源码编译客户端 so（armeabi-v7a，不 strip），使客户端源码里的华为手柄修复生效：
+  #   - 摇杆 touch 门控：未触摸时 raw=(0,0) 强制归零，根治静止满偏(-0.707,+0.707)
+  #     导致的 Real VR Fishing 无法移动（参考华为 PC VR 助手只在触摸时上报位移）
+  #   - xrBeginFrame 首帧失败重试逻辑
+  # 华为私有 OpenXR loader 来自 deps/android_openxr（已入库）+ sdk/ 私有 SDK。
+  # 原版资产 assets/HuaweiVRGlass-armv7.apk 保留作回退，不再作为本 job 产物。
   # continue-on-error：客户端失败不阻断服务端发布。
   build-client-android:
-    name: 客户端 (Android, 原版可用 APK)
+    name: 客户端 (Android, 自编译 so/按键映射修复)
     runs-on: ubuntu-24.04
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: true
 
-      - name: 校验并复制原版可用 APK
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: true
+
+      - name: 安装 Android SDK / NDK
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager --install "platforms;android-34" "build-tools;34.0.0" "ndk;25.2.9519653"
+          echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/25.2.9519653" >> "$GITHUB_ENV"
+
+      - uses: dtolnay/rust-toolchain@1.82.0
+        with:
+          targets: armv7-linux-androideabi
+
+      # 注意：不要运行 prepare_placeholder_crates.py --include-openxrs。
+      # 该脚本会从 crates.io 重新下载官方 openxr 覆盖 deps/openxrs-huawei，丢掉华为定制扩展
+      # （FaceTracking2FB 等），导致客户端编译失败。占位 crate 已 git add -f 入库，checkout 即有。
+
+      - name: 编译 ARMv7 原生库（含摇门控 + 首帧重试，不 strip）
+        run: |
+          bash alvr/client_openxr/scripts/build_native.sh
+          echo "=== 确认 so 含首帧重试 + 摇杆门控逻辑 ==="
+          strings target/armv7-linux-androideabi/release/libalvr_client_openxr.so \
+            | grep -F "xrBeginFrame failed" || { echo "::error title=首帧重试逻辑缺失::so 中未找到 xrBeginFrame failed 字符串"; exit 1; }
+
+      - name: 打包华为框架 APK
         id: apk
         run: |
-          set -e
-          SRC="assets/HuaweiVRGlass-armv7.apk"
-          [ -f "$SRC" ] || { echo "缺内置 APK: $SRC"; exit 1; }
-          EXPECT="e5bac471c97c13b3bac597031e0aa1fa99840a6cd56d221f796291b87106be3b"
-          ACTUAL="$(sha256sum "$SRC" | awk '{print $1}')"
-          echo "内置原版 APK SHA256=$ACTUAL"
-          [ "$ACTUAL" = "$EXPECT" ] || { echo "::error title=原版APK校验失败::期望 $EXPECT，实际 $ACTUAL"; exit 1; }
-          OUT="HuaweiVRGlass-armv7.apk"
-          cp "$SRC" "$OUT"
-          ls -lh "$OUT"
-          echo "apk=$OUT" >> "$GITHUB_OUTPUT"
+          bash alvr/client_openxr/scripts/build_linux.sh
+          cp alvr/client_openxr/build/HuaweiVRGlass-armv7.apk HuaweiVRGlass-armv7.apk
+          ls -lh HuaweiVRGlass-armv7.apk
+          echo "apk=HuaweiVRGlass-armv7.apk" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v4
         with:

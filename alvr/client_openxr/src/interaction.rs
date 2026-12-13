@@ -1396,6 +1396,7 @@ pub fn update_buttons(
             button_actions,
             *LEFT_THUMBSTICK_X_ID,
             *LEFT_THUMBSTICK_Y_ID,
+            *LEFT_THUMBSTICK_TOUCH_ID,
             &mut button_entries,
         );
         append_huawei_thumbstick_entries(
@@ -1403,6 +1404,7 @@ pub fn update_buttons(
             button_actions,
             *RIGHT_THUMBSTICK_X_ID,
             *RIGHT_THUMBSTICK_Y_ID,
+            *RIGHT_THUMBSTICK_TOUCH_ID,
             &mut button_entries,
         );
     }
@@ -1457,6 +1459,7 @@ fn append_huawei_thumbstick_entries(
     button_actions: &HashMap<u64, ButtonAction>,
     x_id: u64,
     y_id: u64,
+    touch_id: u64,
     button_entries: &mut Vec<ButtonEntry>,
 ) {
     let Some(ButtonAction::Scalar {
@@ -1479,6 +1482,34 @@ fn append_huawei_thumbstick_entries(
     let Ok(y_state) = y_action.state(xr_session, *y_subaction_path) else {
         return;
     };
+
+    // 华为 runtime 在摇杆未被触摸时上报 raw=(0,0)，normalize_thumbstick 以 0.5 为中心会把它
+    // 算成 (-0.707,+0.707) 的静止满偏，导致游戏每帧读到"摇杆推到底"而无法移动。
+    // 参考华为 PC VR 助手（原生驱动只在触摸时上报摇杆位移）的行为：未触摸时强制归零，
+    // 从客户端源头消除静止满偏。读不到 touch 状态时保守地按"已触摸"处理，避免误杀正常输入。
+    let touched = match button_actions.get(&touch_id) {
+        Some(ButtonAction::Binary {
+            action,
+            subaction_path,
+        }) => action
+            .state(xr_session, *subaction_path)
+            .map(|state| state.current_state)
+            .unwrap_or(true),
+        _ => true,
+    };
+    if !touched {
+        button_entries.extend([
+            ButtonEntry {
+                path_id: x_id,
+                value: ButtonValue::Scalar(0.0),
+            },
+            ButtonEntry {
+                path_id: y_id,
+                value: ButtonValue::Scalar(0.0),
+            },
+        ]);
+        return;
+    }
 
     if !x_state.changed_since_last_sync && !y_state.changed_since_last_sync {
         return;
