@@ -261,7 +261,7 @@ impl GameLibraryTab {
             game_library::save_games(&games);
         }
 
-        Self {
+        let mut tab = Self {
             steamvr_path,
             steam_root,
             games,
@@ -275,7 +275,13 @@ impl GameLibraryTab {
             status: None,
             picker: None,
             last_refresh: Instant::now(),
-        }
+        };
+
+        // 若已配置了自定义 SteamVR 路径且有效，启动时直接读取其中已有的游戏。
+        // 合并按 exe 去重，重复读取不会产生重复条目。
+        let _ = tab.import_games_from_steamvr_if_exists();
+
+        tab
     }
 
     pub fn steamvr_path(&self) -> String {
@@ -310,6 +316,40 @@ impl GameLibraryTab {
 
     fn save_games(&mut self) {
         game_library::save_games(&self.games);
+    }
+
+    /// Read games already present in the currently selected custom SteamVR
+    /// (its `apps\*.vrmanifest` files) into the local library. Deduplication is
+    /// by executable path, so calling this repeatedly (e.g. on every path
+    /// change or at startup) is safe. Returns a short status message describing
+    /// the outcome, or `None` when no valid SteamVR runtime is configured.
+    fn import_games_from_steamvr_if_exists(&mut self) -> Option<String> {
+        let runtime_root = self.runtime_root().ok()?;
+        let incoming = game_library::games_from_steamvr_apps(&runtime_root);
+        if incoming.is_empty() {
+            return Some("该 SteamVR 中未发现已有游戏".into());
+        }
+        let (merged, added) = game_library::merge_games(&self.games, &incoming);
+        if added > 0 {
+            self.games = merged;
+            self.save_games();
+        }
+        Some(if added == 0 {
+            format!("已读取 SteamVR 中 {} 个游戏（均为已有条目）", incoming.len())
+        } else {
+            format!("已自动读取 SteamVR 游戏，新增 {} 个", added)
+        })
+    }
+
+    /// Silently import games from the selected custom SteamVR (if the path is
+    /// valid) and surface the result as a status message. Called whenever the
+    /// user sets/changes the custom SteamVR path.
+    fn on_steamvr_path_set(&mut self, base_message: String) {
+        if let Some(import_msg) = self.import_games_from_steamvr_if_exists() {
+            self.set_status(StatusKind::Ok, format!("{base_message}；{import_msg}"));
+        } else {
+            self.set_status(StatusKind::Ok, base_message);
+        }
     }
 
     /// Pull games that were added directly to the selected custom SteamVR
@@ -420,6 +460,11 @@ impl GameLibraryTab {
                             crate::steamvr_launcher::set_manual_steamvr_path(
                                 self.steamvr_path.clone(),
                             );
+                            // 路径已设置：若该 SteamVR 有效，自动读取其已有游戏
+                            self.on_steamvr_path_set(format!(
+                                "已选择 SteamVR 路径：{}",
+                                self.steamvr_path
+                            ));
                         }
                         PickMode::SteamRoot => {
                             self.steam_root.clone_from(&path_text);
@@ -497,10 +542,8 @@ impl GameLibraryTab {
                         crate::steamvr_launcher::set_manual_steamvr_path(
                             self.steamvr_path.clone(),
                         );
-                        self.set_status(
-                            StatusKind::Ok,
-                            format!("已找到 SteamVR：{}", path.display()),
-                        );
+                        // 路径有效，自动读取该 SteamVR 已有的游戏
+                        self.on_steamvr_path_set(format!("已找到 SteamVR：{}", path.display()));
                     }
                     None => self.set_status(StatusKind::Error, "未找到 SteamVR，请手动选择路径"),
                 }
@@ -509,10 +552,10 @@ impl GameLibraryTab {
                 crate::steamvr_launcher::set_manual_steamvr_path(self.steamvr_path.clone());
 
                 match self.resolved_steamvr() {
-                    Some(path) => self.set_status(
-                        StatusKind::Ok,
-                        format!("已保存，启动时将执行：{}", path.display()),
-                    ),
+                    Some(path) => self.on_steamvr_path_set(format!(
+                        "已保存，启动时将执行：{}",
+                        path.display()
+                    )),
                     None if self.steamvr_path.trim().is_empty() => self.set_status(
                         StatusKind::Ok,
                         "已保存：将使用内置 SteamVR",
