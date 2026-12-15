@@ -24,7 +24,9 @@ use sysinfo::{ProcessesToUpdate, System};
 
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 const DRIVER_KEY: &str = "driver_alvr_server";
+const HUAWEI_DRIVER_KEY: &str = "driver_huaweiVR";
 const BLOCKED_KEY: &str = "blocked_by_safe_mode";
+const ENABLE_KEY: &str = "enable";
 
 // A SteamVR runtime may ship its own `drivers/alvr_server` copy. SteamVR loads
 // built-in drivers before external ones and, on a name clash, SKIPS the
@@ -260,45 +262,56 @@ pub fn maybe_kill_steamvr() {
     }
 }
 
-fn unblock_alvr_driver() -> Result<()> {
-    if !cfg!(target_os = "linux") {
-        return Ok(());
-    }
-
+/// Read steamvr.vrsettings, force the ALVR driver on and the Huawei official
+/// driver off, then write it back. SteamVR's per-driver `enable` flags are the
+/// load-list: `vrserver` reads them at startup, so this MUST run while SteamVR
+/// is stopped (the launcher calls it right before starting vrmonitor).
+pub fn activate_alvr_driver() -> Result<()> {
     let path = alvr_server_io::steamvr_settings_file_path()?;
     let text = fs::read_to_string(&path).with_context(|| format!("Failed to read {path:?}"))?;
-    let new_text = unblock_alvr_driver_within_vrsettings(text.as_str())
+    let new_text = activate_alvr_driver_within_vrsettings(&text)
         .with_context(|| "Failed to rewrite .vrsettings.")?;
-    fs::write(&path, new_text)
-        .with_context(|| "Failed to write .vrsettings back after changing it.")?;
+    if new_text != text {
+        fs::write(&path, new_text)
+            .with_context(|| "Failed to write .vrsettings back after changing it.")?;
+        debug!("Activated ALVR driver in SteamVR (ALVR on, Huawei off, unblocked)");
+    } else {
+        debug!("ALVR driver already active in SteamVR.");
+    }
     Ok(())
 }
 
-// Reads and writes back steamvr.vrsettings in order to
-// ensure the ALVR driver is not blocked (safe mode).
-fn unblock_alvr_driver_within_vrsettings(text: &str) -> Result<String> {
+/// Pure transformation of the steamvr.vrsettings JSON text. Kept separate from
+/// file IO so it can be unit-tested without touching real SteamVR config.
+///
+/// Changes (creating driver blocks when missing):
+///   driver_alvr_server.enable           = true
+///   driver_alvr_server.blocked_by_safe_mode = false
+///   driver_huaweiVR.enable              = false
+/// All other settings are preserved verbatim as parsed JSON values.
+pub fn activate_alvr_driver_within_vrsettings(text: &str) -> Result<String> {
     let mut settings = serde_json::from_str::<serde_json::Value>(text)?;
     let values = settings
         .as_object_mut()
         .with_context(|| "Failed to parse .vrsettings.")?;
-    let blocked = values
-        .get(DRIVER_KEY)
-        .and_then(|driver| driver.get(BLOCKED_KEY))
-        .and_then(|blocked| blocked.as_bool())
-        .unwrap_or(false);
 
-    if blocked {
-        debug!("Unblocking ALVR driver in SteamVR.");
-        if !values.contains_key(DRIVER_KEY) {
-            values.insert(DRIVER_KEY.into(), json!({}));
-        }
-        let driver = settings[DRIVER_KEY]
-            .as_object_mut()
-            .with_context(|| "Did not find ALVR key in settings.")?;
-        driver.insert(BLOCKED_KEY.into(), json!(false)); // overwrites if present
-    } else {
-        debug!("ALVR is not blocked in SteamVR.");
-    }
+    // Ensure the driver objects exist, then set the three flags.
+    let alvr = values
+        .entry(DRIVER_KEY)
+        .or_insert_with(|| json!({}));
+    let alvr = alvr
+        .as_object_mut()
+        .with_context(|| "ALVR driver setting is not a JSON object.")?;
+    alvr.insert(ENABLE_KEY.into(), json!(true));
+    alvr.insert(BLOCKED_KEY.into(), json!(false));
+
+    let huawei = values
+        .entry(HUAWEI_DRIVER_KEY)
+        .or_insert_with(|| json!({}));
+    let huawei = huawei
+        .as_object_mut()
+        .with_context(|| "Huawei driver setting is not a JSON object.")?;
+    huawei.insert(ENABLE_KEY.into(), json!(false));
 
     Ok(serde_json::to_string_pretty(&settings)?)
 }
@@ -335,8 +348,12 @@ impl Launcher {
 
         alvr_server_io::driver_registration(&[alvr_driver_dir], true).ok();
 
-        if let Err(err) = unblock_alvr_driver() {
-            warn!("Failed to unblock ALVR driver: {:?}", err);
+        // Force the SteamVR driver load-list to ALVR right before launch:
+        // enable ALVR, clear safe-mode block, and disable the official Huawei
+        // driver so it cannot steal the single HMD slot. This must run while
+        // SteamVR is stopped (it rewrites steamvr.vrsettings on exit).
+        if let Err(err) = activate_alvr_driver() {
+            warn!("Failed to activate ALVR driver in SteamVR settings: {:?}", err);
         }
 
         #[cfg(target_os = "linux")]
@@ -381,3 +398,63 @@ pub static LAUNCHER: Lazy<Mutex<Launcher>> = Lazy::new(|| {
         _phantom: PhantomData,
     })
 });
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(out: &str) -> serde_json::Value {
+        serde_json::from_str(out).unwrap()
+    }
+
+    #[test]
+    fn flips_enable_flags_and_clears_safe_mode() {
+        let input = r#"{
+            "driver_alvr_server": { "enable": false, "blocked_by_safe_mode": true },
+            "driver_huaweiVR": { "enable": true },
+            "steamvr": { "someOtherKey": 42 }
+        }"#;
+
+        let out = activate_alvr_driver_within_vrsettings(input).unwrap();
+        let v = parse(&out);
+
+        assert_eq!(v["driver_alvr_server"]["enable"], json!(true));
+        assert_eq!(v["driver_alvr_server"]["blocked_by_safe_mode"], json!(false));
+        assert_eq!(v["driver_huaweiVR"]["enable"], json!(false));
+        // Unrelated settings must survive the rewrite.
+        assert_eq!(v["steamvr"]["someOtherKey"], json!(42));
+    }
+
+    #[test]
+    fn inserts_missing_driver_blocks() {
+        let input = r#"{"steamvr": {}}"#;
+        let out = activate_alvr_driver_within_vrsettings(input).unwrap();
+        let v = parse(&out);
+
+        assert_eq!(v["driver_alvr_server"]["enable"], json!(true));
+        assert_eq!(v["driver_alvr_server"]["blocked_by_safe_mode"], json!(false));
+        assert_eq!(v["driver_huaweiVR"]["enable"], json!(false));
+        assert_eq!(v["steamvr"], json!({}));
+    }
+
+    #[test]
+    fn is_idempotent_and_produces_valid_json() {
+        let input = r#"{
+            "driver_alvr_server": { "enable": true, "blocked_by_safe_mode": false, "extra": "kept" },
+            "driver_huaweiVR": { "enable": false }
+        }"#;
+
+        let once = activate_alvr_driver_within_vrsettings(input).unwrap();
+        let twice = activate_alvr_driver_within_vrsettings(&once).unwrap();
+
+        // Serde pretty-printing is deterministic, so two passes are identical.
+        assert_eq!(once, twice);
+        assert_eq!(parse(&once)["driver_alvr_server"]["extra"], json!("kept"));
+    }
+
+    #[test]
+    fn rejects_non_object_root() {
+        let input = r#"[1, 2, 3]"#;
+        assert!(activate_alvr_driver_within_vrsettings(input).is_err());
+    }
+}

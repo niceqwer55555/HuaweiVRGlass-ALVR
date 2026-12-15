@@ -312,6 +312,52 @@ impl GameLibraryTab {
         game_library::save_games(&self.games);
     }
 
+    /// Pull games that were added directly to the selected custom SteamVR
+    /// (its `apps\*.vrmanifest` files) back into the local library, then
+    /// persist. Deduplication is by executable path, so re-running is safe.
+    fn pull_from_steamvr(&mut self) {
+        let runtime_root = match self.runtime_root() {
+            Ok(root) => root,
+            Err(err) => {
+                self.set_status(StatusKind::Error, err);
+                return;
+            }
+        };
+
+        let incoming = game_library::games_from_steamvr_apps(&runtime_root);
+        if incoming.is_empty() {
+            let apps = runtime_root.join("apps");
+            self.set_status(
+                StatusKind::Ok,
+                format!(
+                    "自定义 SteamVR 的 apps 目录没有可导入的游戏：{}",
+                    apps.display()
+                ),
+            );
+            return;
+        }
+
+        let (merged, added) = game_library::merge_games(&self.games, &incoming);
+        self.games = merged;
+        self.save_games();
+
+        self.set_status(
+            StatusKind::Ok,
+            if added == 0 {
+                format!(
+                    "已从 SteamVR 读取 {} 个游戏，均为已有条目，无需回写",
+                    incoming.len()
+                )
+            } else {
+                format!(
+                    "已回写：从 SteamVR apps 目录新增 {} 个游戏（共 {} 个）",
+                    added,
+                    incoming.len()
+                )
+            },
+        );
+    }
+
     /// Creates/repairs openvrpaths.vrpath so SteamVR (and the games) work
     /// without a Steam client installation. Returns an error message when the
     /// runtime cannot be located.
@@ -641,6 +687,18 @@ impl GameLibraryTab {
                 self.game_name.clear();
                 self.game_exe.clear();
                 self.game_args.clear();
+            }
+        });
+
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("自定义 SteamVR 里直接添加的游戏可在此回写：")
+                    .size(12.0)
+                    .color(theme::palette(ui.ctx()).muted_foreground),
+            );
+            if ui.button("从 SteamVR 回写游戏库").clicked() {
+                self.pull_from_steamvr();
             }
         });
 

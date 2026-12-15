@@ -133,6 +133,72 @@ pub fn sync_registered_games(local: &[LocalGame]) -> Vec<LocalGame> {
     synced
 }
 
+/// Return the `apps` directory of a SteamVR runtime root. Games added to a
+/// custom SteamVR (e.g. via `vr_app.py`) keep their `local.*.vrmanifest` files
+/// here, which is the authoritative list for THAT SteamVR copy.
+fn steamvr_apps_dir(runtime_root: &Path) -> PathBuf {
+    runtime_root.join("apps")
+}
+
+/// Read every `.vrmanifest` in a custom SteamVR's `apps/` folder and rebuild
+/// them as games. Unlike [`sync_registered_games`] (which reads the global
+/// `openvrpaths.vrpath` apps array), this reads the manifest files that live
+/// inside the selected SteamVR installation itself, so games added directly to
+/// that SteamVR are discovered too.
+///
+/// Only our own `local.*` binary-launch manifests are imported; Steam's bundle
+/// and unrelated manifests are ignored by [`game_from_manifest`].
+pub fn games_from_steamvr_apps(runtime_root: &Path) -> Vec<LocalGame> {
+    let apps_dir = steamvr_apps_dir(runtime_root);
+    let Ok(entries) = fs::read_dir(&apps_dir) else {
+        return Vec::new();
+    };
+
+    let mut games = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("vrmanifest") {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+            continue;
+        };
+        if let Some(game) = game_from_manifest(&value) {
+            games.push(game);
+        }
+    }
+
+    // Stable order: sort by file-discovered name so the merged list is
+    // deterministic across runs.
+    games.sort_by(|a, b| a.name.cmp(&b.name));
+    games
+}
+
+/// Merge games scanned from a custom SteamVR into the existing local library,
+/// deduplicating by executable path (case-insensitive, quotes trimmed).
+/// Existing entries keep their position; only genuinely new executables are
+/// appended. Returns the merged list and the number of entries added.
+pub fn merge_games(local: &[LocalGame], incoming: &[LocalGame]) -> (Vec<LocalGame>, usize) {
+    let exe_key = |s: &str| s.trim().trim_matches('"').to_lowercase();
+    let mut merged = local.to_vec();
+    let mut added = 0;
+
+    for game in incoming {
+        let duplicate = merged
+            .iter()
+            .any(|g| exe_key(&g.exe) == exe_key(&game.exe));
+        if !duplicate {
+            merged.push(game.clone());
+            added += 1;
+        }
+    }
+
+    (merged, added)
+}
+
 fn split_args(args: &str) -> Vec<String> {
     let mut result = Vec::new();
     let mut current = String::new();
@@ -396,10 +462,10 @@ pub fn register_with_steamvr(runtime_root: &Path, game: &LocalGame) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::{
-        game_from_manifest, manifest_json, manifest_slug, split_args, strip_verbatim_prefix,
-        LocalGame,
+        game_from_manifest, games_from_steamvr_apps, manifest_json, manifest_slug, merge_games,
+        split_args, strip_verbatim_prefix, LocalGame,
     };
-    use std::path::{Path, PathBuf};
+    use std::{fs, path::{Path, PathBuf}};
 
     #[test]
     fn parses_our_game_manifest() {
@@ -501,5 +567,98 @@ mod tests {
             "display name must live under strings.en_us.name"
         );
         assert!(value["name"].is_null());
+    }
+
+    fn write_manifest_file(dir: &Path, file: &str, name: &str, exe: &str, args: &str) {
+        let value = serde_json::json!({
+            "source": "external",
+            "applications": [{
+                "app_key": format!("local.{}", manifest_slug(name)),
+                "launch_type": "binary",
+                "binary_path_windows": exe,
+                "arguments": args,
+                "strings": { "en_us": { "name": name } }
+            }]
+        });
+        fs::write(dir.join(file), serde_json::to_string_pretty(&value).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn scans_custom_steamvr_apps_directory() {
+        let tmp = std::env::temp_dir().join(format!("alvr_apps_test_{}", std::process::id()));
+        let apps = tmp.join("apps");
+        fs::create_dir_all(&apps).unwrap();
+
+        write_manifest_file(
+            &apps,
+            "local.beat-saber.vrmanifest",
+            "节奏光剑",
+            r"D:\Games\Beat Saber\BeatSaber.exe",
+            "-vr",
+        );
+        write_manifest_file(
+            &apps,
+            "local.half-life.vrmanifest",
+            "Half-Life 2 VR",
+            r"D:\Games\HL2\hl2.exe",
+            "",
+        );
+        // Non-manifest file must be ignored.
+        fs::write(apps.join("readme.txt"), "not a manifest").unwrap();
+        // A Steam-bundle manifest (non-local app key) must be ignored.
+        let steam = serde_json::json!({"applications": [{
+            "app_key": "steam.app.1234560",
+            "binary_path_windows": r"C:\Steam\steam.exe",
+            "strings": {"en_us": {"name": "Steam Game"}}
+        }]});
+        fs::write(
+            apps.join("steamapps.vrmanifest"),
+            serde_json::to_string_pretty(&steam).unwrap(),
+        )
+        .unwrap();
+
+        let games = games_from_steamvr_apps(&tmp);
+        assert_eq!(games.len(), 2, "only our two local.* manifests should be imported");
+        assert!(games.iter().any(|g| g.name == "节奏光剑" && g.args == "-vr"));
+        assert!(games.iter().any(|g| g.name == "Half-Life 2 VR"));
+        // Sorted by name for deterministic output.
+        assert_eq!(games[0].name, "Half-Life 2 VR");
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn missing_apps_directory_yields_no_games() {
+        let tmp = std::env::temp_dir().join(format!("alvr_apps_missing_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        assert!(games_from_steamvr_apps(&tmp).is_empty());
+    }
+
+    #[test]
+    fn merge_dedupes_by_exe_and_counts_new() {
+        let existing = vec![LocalGame {
+            name: "已存在".into(),
+            exe: r"d:\games\a.exe".into(),
+            args: String::new(),
+        }];
+        let incoming = vec![
+            LocalGame {
+                // Same exe as existing but different case/quotes -> deduped.
+                name: "重复".into(),
+                exe: r#"D:\Games\a.exe"#.into(),
+                args: "-x".into(),
+            },
+            LocalGame {
+                name: "新游戏".into(),
+                exe: r"D:\Games\b.exe".into(),
+                args: String::new(),
+            },
+        ];
+
+        let (merged, added) = merge_games(&existing, &incoming);
+        assert_eq!(added, 1);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].name, "已存在");
+        assert_eq!(merged[1].name, "新游戏");
     }
 }

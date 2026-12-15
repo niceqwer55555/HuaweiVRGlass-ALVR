@@ -66,6 +66,13 @@ fn main() {
     // user ever touches the launch button.
     steamvr_launcher::reconcile_bundled_alvr_driver();
 
+    // Force ALVR as the active HMD driver at startup as well, so launching
+    // SteamVR outside the dashboard still loads ALVR instead of the official
+    // Huawei driver. launch_steamvr() repeats this right before each start.
+    if let Err(err) = steamvr_launcher::activate_alvr_driver() {
+        eprintln!("Failed to pre-activate ALVR driver in SteamVR settings: {err:?}");
+    }
+
     if data_sources::get_read_only_local_session()
         .settings()
         .extra
