@@ -77,6 +77,14 @@ actions = ["org.khronos.openxr.OpenXRRuntimeService"]
 [[package.metadata.android.queries.provider]]
 name = "org.khronos.openxr"
 authorities = "org.khronos.openxr.runtime_broker;org.khronos.openxr.system_runtime_broker"
+# Android 11+ package visibility: the OpenXR loader must be able to "see" the
+# Khronos broker packages. Without these <package> queries, the broker
+# provider lookup returns a null cursor -> ERROR_RUNTIME_UNAVAILABLE -> black
+# screen. This is the same class of issue as the official 20.14.1 build.
+[[package.metadata.android.queries.package]]
+name = "org.khronos.openxr.runtime_broker"
+[[package.metadata.android.queries.package]]
+name = "org.khronos.openxr.system_runtime_broker"
 
 [package.metadata.android.application]
 debuggable = false

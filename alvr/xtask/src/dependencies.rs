@@ -299,7 +299,11 @@ pub fn prepare_server_deps(
 }
 
 fn get_android_openxr_loaders(selection: OpenXRLoadersSelection) {
-    fn get_openxr_loader(name: &str, url: &str, source_dir: &str) {
+    // Vendor loaders are optional add-ons: their download hosts can go stale
+    // (e.g. the Lynx portal link). A single dead URL must not block building the
+    // generic client, which only needs the Khronos loader. `required` is true
+    // only for the generic loader; failures elsewhere are logged and skipped.
+    fn get_openxr_loader(name: &str, url: &str, source_dir: &str, required: bool) {
         let sh = Shell::new().unwrap();
         let temp_dir = afs::build_dir().join("temp_download");
         sh.remove_path(&temp_dir).ok();
@@ -307,13 +311,26 @@ fn get_android_openxr_loaders(selection: OpenXRLoadersSelection) {
         let destination_dir = afs::deps_dir().join("android_openxr/arm64-v8a");
         fs::create_dir_all(&destination_dir).unwrap();
 
-        command::download_and_extract_zip(url, &temp_dir).unwrap();
-        fs::copy(
-            temp_dir.join(source_dir).join("libopenxr_loader.so"),
-            destination_dir.join(format!("libopenxr_loader{name}.so")),
-        )
-        .unwrap();
+        let result = command::download_and_extract_zip(url, &temp_dir)
+            .map_err(|e| e.to_string())
+            .and_then(|_| {
+                fs::copy(
+                    temp_dir.join(source_dir).join("libopenxr_loader.so"),
+                    destination_dir.join(format!("libopenxr_loader{name}.so")),
+                )
+                .map_err(|e| e.to_string())
+            });
         fs::remove_dir_all(&temp_dir).ok();
+
+        if let Err(err) = result {
+            if required {
+                panic!("Failed to download required OpenXR loader{name}: {err}");
+            } else {
+                println!(
+                    "cargo:warning=Skipping optional OpenXR loader{name} (download failed): {err}"
+                );
+            }
+        }
     }
 
     get_openxr_loader(
@@ -323,6 +340,7 @@ fn get_android_openxr_loaders(selection: OpenXRLoadersSelection) {
             "release-1.0.34/openxr_loader_for_android-1.0.34.aar",
         ),
         "prefab/modules/openxr_loader/libs/android.arm64-v8a",
+        true,
     );
 
     if matches!(selection, OpenXRLoadersSelection::OnlyGeneric) {
@@ -333,6 +351,7 @@ fn get_android_openxr_loaders(selection: OpenXRLoadersSelection) {
         "_pico_old",
         "https://sdk.picovr.com/developer-platform/sdk/PICO_OpenXR_SDK_220.zip",
         "libs/android.arm64-v8a",
+        false,
     );
 
     if matches!(selection, OpenXRLoadersSelection::OnlyPico) {
@@ -343,18 +362,21 @@ fn get_android_openxr_loaders(selection: OpenXRLoadersSelection) {
         "_quest1",
         "https://securecdn.oculus.com/binaries/download/?id=7577210995650755", // Version 64
         "OpenXR/Libs/Android/arm64-v8a/Release",
+        false,
     );
 
     get_openxr_loader(
         "_yvr",
         "https://developer.yvrdream.com/yvrdoc/sdk/openxr/yvr_openxr_mobile_sdk_2.0.0.zip",
         "yvr_openxr_mobile_sdk_2.0.0/OpenXR/Libs/Android/arm64-v8a",
+        false,
     );
 
     get_openxr_loader(
         "_lynx",
         "https://portal.lynx-r.com/downloads/download/16", // version 1.0.0
         "jni/arm64-v8a",
+        false,
     );
 }
 
