@@ -256,7 +256,6 @@ dependencies = [
  "android-activity",
  "jni",
  "libc",
- "ndk 0.9.0",
  "ndk-context",
  "openxr",
 ]
@@ -4070,6 +4069,7 @@ dependencies = [
 [[package]]
 name = "openxr"
 version = "0.18.0"
+source = "git+https://github.com/Ralith/openxrs?rev=9270509d23dc774b43a8b7289e8adf69fcac6828#9270509d23dc774b43a8b7289e8adf69fcac6828"
 dependencies = [
  "libc",
  "libloading",
@@ -4080,8 +4080,7 @@ dependencies = [
 [[package]]
 name = "openxr-sys"
 version = "0.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1534b2c14b56564e58b91f5015817e1d87bd43ca12a188eda6a9ea3859b0ec25"
+source = "git+https://github.com/Ralith/openxrs?rev=9270509d23dc774b43a8b7289e8adf69fcac6828#9270509d23dc774b43a8b7289e8adf69fcac6828"
 dependencies = [
  "libc",
 ]

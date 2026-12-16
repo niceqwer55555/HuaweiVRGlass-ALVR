@@ -1,18 +1,15 @@
 use crate::extra_extensions::MotionTrackerBD;
-// FaceTracker2FB needs XR_FB_face_tracking2, which the Huawei OpenXR bindings do not provide.
-#[cfg(not(target_os = "android"))]
-use crate::extra_extensions::FaceTracker2FB;
 use crate::{
     extra_extensions::{
-        self, BodyJointSetBD, BodyTrackerBD, BodyTrackerFB, EyeTrackerSocial, FaceTrackerPico,
-        FacialTrackerHTC, MultimodalMeta, BODY_JOINT_LEFT_ELBOW_BD,
+        self, BodyJointSetBD, BodyTrackerBD, BodyTrackerFB, EyeTrackerSocial, FaceTracker2FB,
+        FaceTrackerPico, FacialTrackerHTC, MultimodalMeta, BODY_JOINT_LEFT_ELBOW_BD,
         BODY_JOINT_LEFT_FOOT_BD, BODY_JOINT_LEFT_KNEE_BD, BODY_JOINT_PELVIS_BD,
         BODY_JOINT_RIGHT_ELBOW_BD, BODY_JOINT_RIGHT_FOOT_BD, BODY_JOINT_RIGHT_KNEE_BD,
         BODY_JOINT_SET_FULL_BODY_META, BODY_JOINT_SPINE3_BD, FULL_BODY_JOINT_COUNT_META,
         FULL_BODY_JOINT_LEFT_FOOT_BALL_META, FULL_BODY_JOINT_LEFT_LOWER_LEG_META,
         FULL_BODY_JOINT_RIGHT_FOOT_BALL_META, FULL_BODY_JOINT_RIGHT_LOWER_LEG_META,
     },
-    huawei_input, Platform,
+    Platform,
 };
 use alvr_common::{
     glam::{Quat, Vec3},
@@ -25,7 +22,6 @@ use std::{collections::HashMap, time::Duration};
 use xr::SpaceLocationFlags;
 
 const IPD_CHANGE_EPS: f32 = 0.001;
-const FOV_CHANGE_EPS: f32 = 0.001;
 
 // Most OpenXR runtime, including Meta's one, do not follow perfectly the specification regarding
 // controller pose. The Z axis should point down through the center of the controller grip, the X
@@ -100,20 +96,13 @@ fn create_ext_object<T>(
 }
 
 pub enum ButtonAction {
-    Binary {
-        action: xr::Action<bool>,
-        subaction_path: xr::Path,
-    },
-    Scalar {
-        action: xr::Action<f32>,
-        subaction_path: xr::Path,
-    },
+    Binary(xr::Action<bool>),
+    Scalar(xr::Action<f32>),
 }
 
 pub struct HandInteraction {
     pub controllers_profile_id: u64,
     pub pose_offset: Pose,
-    pub subaction_path: xr::Path,
 
     pub grip_action: xr::Action<xr::Posef>,
     pub grip_space: xr::Space,
@@ -130,7 +119,6 @@ pub struct HandInteraction {
 pub struct FaceSources {
     pub combined_eyes_source: Option<(xr::Action<xr::Posef>, xr::Space)>,
     pub eye_tracker_fb: Option<EyeTrackerSocial>,
-    #[cfg(not(target_os = "android"))]
     pub face_tracker_fb: Option<FaceTracker2FB>,
     pub eye_tracker_htc: Option<FacialTrackerHTC>,
     pub lip_tracker_htc: Option<FacialTrackerHTC>,
@@ -204,54 +192,10 @@ impl InteractionContext {
 
         let mut bindings = vec![];
 
-        let left_hand_path = xr_instance.string_to_path(HAND_LEFT_PATH).unwrap();
-        let right_hand_path = xr_instance.string_to_path(HAND_RIGHT_PATH).unwrap();
-        let left_hand_subaction_paths = [left_hand_path];
-        let right_hand_subaction_paths = [right_hand_path];
-        let both_hand_subaction_paths = [left_hand_path, right_hand_path];
-        let left_action_subaction_paths = if platform.is_huawei() {
-            left_hand_subaction_paths.as_slice()
-        } else {
-            &[]
-        };
-        let right_action_subaction_paths = if platform.is_huawei() {
-            right_hand_subaction_paths.as_slice()
-        } else {
-            &[]
-        };
-
         fn binding<'a, T: xr::ActionTy>(action: &'a xr::Action<T>, path: &str) -> xr::Binding<'a> {
             xr::Binding::new(action, action.instance().string_to_path(path).unwrap())
         }
 
-        // The Huawei runtime may not expose every path we would like to bind, and a single
-        // unsupported path makes the whole suggestion fail. Registering each binding in a "core"
-        // and a "minimal" list too allows retrying with a smaller set.
-        fn push_huawei_binding<'a>(
-            enabled: bool,
-            priority: u8,
-            binding: xr::Binding<'a>,
-            all: &mut Vec<xr::Binding<'a>>,
-            core: &mut Vec<xr::Binding<'a>>,
-            minimal: &mut Vec<xr::Binding<'a>>,
-        ) {
-            if !enabled {
-                return;
-            }
-            all.push(binding);
-            match priority {
-                0 => {
-                    core.push(binding);
-                    minimal.push(binding);
-                }
-                1 => core.push(binding),
-                _ => (),
-            }
-        }
-
-        // 华为运行时只验证了 6DoF session 和
-        // "/interaction_profiles/huawei/6dof_controller" 这一套 profile；可用原版 .so 也只声明
-        // 它。3DoF profile 与动态自由度判定已移除，避免 libvrsdk.so 因 profile 注册失败崩溃。
         let controllers_profile_path = match platform {
             p if p.is_quest() => QUEST_CONTROLLER_PROFILE_PATH, // todo: create new controller profile for quest pro and 3
             Platform::PicoG3 => PICO_G3_CONTROLLER_PROFILE_PATH,
@@ -263,314 +207,96 @@ impl InteractionContext {
             p if p.is_pico() => PICO4S_CONTROLLER_PROFILE_PATH,
             p if p.is_vive() => FOCUS3_CONTROLLER_PROFILE_PATH,
             p if p.is_yvr() => YVR_CONTROLLER_PROFILE_PATH,
-            Platform::HuaweiVrGlass => HUAWEI_CONTROLLER_PROFILE_PATH,
             _ => QUEST_CONTROLLER_PROFILE_PATH,
         };
         let controllers_profile_id = alvr_common::hash_string(controllers_profile_path);
-        let profile_button_set = &CONTROLLER_PROFILE_INFO
+
+        // Create actions:
+
+        let mut button_actions = HashMap::new();
+        for button_id in &CONTROLLER_PROFILE_INFO
             .get(&controllers_profile_id)
             .unwrap()
-            .button_set;
-        let huawei_action_name = |path: &str| {
-            path[1..]
-                .replace('/', "_")
-                .replace("user_hand_left_", "user_hand_")
-                .replace("user_hand_right_", "user_hand_")
-        };
-        let mut huawei_action_counts = HashMap::new();
-        if platform.is_huawei() {
-            for button_id in profile_button_set {
-                let info = BUTTON_INFO.get(button_id).unwrap();
-                *huawei_action_counts
-                    .entry(huawei_action_name(info.path))
-                    .or_insert(0_usize) += 1;
-            }
-        }
-
-        let mut huawei_binary_actions = HashMap::<String, xr::Action<bool>>::new();
-        let mut huawei_scalar_actions = HashMap::<String, xr::Action<f32>>::new();
-        let mut button_actions = HashMap::new();
-        for button_id in profile_button_set {
+            .button_set
+        {
             let info = BUTTON_INFO.get(button_id).unwrap();
 
-            let name = if platform.is_huawei() {
-                huawei_action_name(info.path)
-            } else {
-                info.path[1..].replace('/', "_")
-            };
+            let name = info.path[1..].replace('/', "_");
             let display_name = format!(
                 "{}{}",
                 name[0..1].to_uppercase(),
                 name[1..].replace('_', " ")
             );
 
-            let subaction_path = if platform.is_huawei() {
-                if info.device_id == *HAND_LEFT_ID {
-                    left_hand_path
-                } else {
-                    right_hand_path
-                }
-            } else {
-                xr::Path::NULL
-            };
-            let subaction_paths = if platform.is_huawei()
-                && huawei_action_counts.get(&name).copied().unwrap_or(0) > 1
-            {
-                both_hand_subaction_paths.as_slice()
-            } else if subaction_path == xr::Path::NULL {
-                &[][..]
-            } else {
-                std::slice::from_ref(&subaction_path)
-            };
-
             let action = match info.button_type {
-                ButtonType::Binary => ButtonAction::Binary {
-                    action: if platform.is_huawei() {
-                        if let Some(action) = huawei_binary_actions.get(&name) {
-                            action.clone()
-                        } else {
-                            let action = action_set
-                                .create_action(&name, &display_name, subaction_paths)
-                                .unwrap();
-                            huawei_binary_actions.insert(name.clone(), action.clone());
-                            action
-                        }
-                    } else {
-                        action_set
-                            .create_action(&name, &display_name, subaction_paths)
-                            .unwrap()
-                    },
-                    subaction_path,
-                },
-                ButtonType::Scalar => ButtonAction::Scalar {
-                    action: if platform.is_huawei() {
-                        if let Some(action) = huawei_scalar_actions.get(&name) {
-                            action.clone()
-                        } else {
-                            let action = action_set
-                                .create_action(&name, &display_name, subaction_paths)
-                                .unwrap();
-                            huawei_scalar_actions.insert(name.clone(), action.clone());
-                            action
-                        }
-                    } else {
-                        action_set
-                            .create_action(&name, &display_name, subaction_paths)
-                            .unwrap()
-                    },
-                    subaction_path,
-                },
+                ButtonType::Binary => ButtonAction::Binary(
+                    action_set.create_action(&name, &display_name, &[]).unwrap(),
+                ),
+                ButtonType::Scalar => ButtonAction::Scalar(
+                    action_set.create_action(&name, &display_name, &[]).unwrap(),
+                ),
             };
             button_actions.insert(*button_id, action);
         }
 
-        let (left_grip_action, right_grip_action, left_aim_action, right_aim_action) =
-            if platform.is_huawei() {
-                // Huawei's legacy runtime does not reliably distinguish two action spaces that
-                // originate from one pose action with left/right subactions. Keep one pose action
-                // per hand, while reusing it for that hand's grip and aim spaces, so both
-                // controllers get independent tracking without creating four runtime pose actions.
-                let left_action = action_set
-                    .create_action(
-                        "left_controller_aim_pose",
-                        "Left controller aim pose",
-                        &left_hand_subaction_paths,
-                    )
-                    .unwrap();
-                let right_action = action_set
-                    .create_action(
-                        "right_controller_aim_pose",
-                        "Right controller aim pose",
-                        &right_hand_subaction_paths,
-                    )
-                    .unwrap();
-                (
-                    left_action.clone(),
-                    right_action.clone(),
-                    left_action,
-                    right_action,
-                )
-            } else {
-                (
-                    action_set
-                        .create_action(
-                            "left_grip_pose",
-                            "Left grip pose",
-                            left_action_subaction_paths,
-                        )
-                        .unwrap(),
-                    action_set
-                        .create_action(
-                            "right_grip_pose",
-                            "Right grip pose",
-                            right_action_subaction_paths,
-                        )
-                        .unwrap(),
-                    action_set
-                        .create_action(
-                            "left_aim_pose",
-                            "Left aim pose",
-                            left_action_subaction_paths,
-                        )
-                        .unwrap(),
-                    action_set
-                        .create_action(
-                            "right_aim_pose",
-                            "Right aim pose",
-                            right_action_subaction_paths,
-                        )
-                        .unwrap(),
-                )
-            };
+        let left_grip_action = action_set
+            .create_action("left_grip_pose", "Left grip pose", &[])
+            .unwrap();
+        let right_grip_action = action_set
+            .create_action("right_grip_pose", "Right grip pose", &[])
+            .unwrap();
 
-        let (left_vibration_action, right_vibration_action) = if platform.is_huawei() {
-            let action = action_set
-                .create_action(
-                    "controller_haptic",
-                    "Controller haptic",
-                    &both_hand_subaction_paths,
-                )
-                .unwrap();
-            (action.clone(), action)
-        } else {
-            (
-                action_set
-                    .create_action(
-                        "left_hand_vibration",
-                        "Left hand vibration",
-                        left_action_subaction_paths,
-                    )
-                    .unwrap(),
-                action_set
-                    .create_action(
-                        "right_hand_vibration",
-                        "Right hand vibration",
-                        right_action_subaction_paths,
-                    )
-                    .unwrap(),
-            )
-        };
+        let left_aim_action = action_set
+            .create_action("left_aim_pose", "Left aim pose", &[])
+            .unwrap();
+        let right_aim_action = action_set
+            .create_action("right_aim_pose", "Right aim pose", &[])
+            .unwrap();
+
+        let left_vibration_action = action_set
+            .create_action("left_hand_vibration", "Left hand vibration", &[])
+            .unwrap();
+        let right_vibration_action = action_set
+            .create_action("right_hand_vibration", "Right hand vibration", &[])
+            .unwrap();
 
         // Create action bindings:
 
-        // On Huawei, one unsupported path rejects the whole suggestion, so every binding is also
-        // recorded in a "core" and a "minimal" list: if the runtime refuses the full set, the
-        // profile is retried with the smaller ones instead of losing all input.
-        let mut bindings_core = vec![];
-        let mut bindings_minimal = vec![];
-
-        // Which buttons matter the most on Huawei, whatever the session type: trigger and home
-        // (system) are certain, the thumbstick/trackpad comes next, everything else is optional.
-        let huawei_binding_priority = |id: &u64| -> u8 {
-            if *id == *LEFT_TRIGGER_CLICK_ID
-                || *id == *RIGHT_TRIGGER_CLICK_ID
-                || *id == *LEFT_TRIGGER_VALUE_ID
-                || *id == *RIGHT_TRIGGER_VALUE_ID
-                || *id == *LEFT_SYSTEM_CLICK_ID
-                || *id == *RIGHT_SYSTEM_CLICK_ID
-            {
-                0
-            } else if *id == *LEFT_TRACKPAD_X_ID
-                || *id == *RIGHT_TRACKPAD_X_ID
-                || *id == *LEFT_TRACKPAD_Y_ID
-                || *id == *RIGHT_TRACKPAD_Y_ID
-                || *id == *LEFT_THUMBSTICK_X_ID
-                || *id == *RIGHT_THUMBSTICK_X_ID
-                || *id == *LEFT_THUMBSTICK_Y_ID
-                || *id == *RIGHT_THUMBSTICK_Y_ID
-            {
-                1
-            } else {
-                2 // menu / back / touch, drop these before anything else
-            }
-        };
-
         for (id, action) in &button_actions {
-            let standard_path = BUTTON_INFO.get(id).unwrap().path;
-            let path = if platform.is_huawei() {
-                standard_path
-                    .replace("/input/squeeze/", "/input/grip/")
-                    .replace("/input/system/click", "/input/home/click")
-            } else {
-                standard_path.to_owned()
-            };
-            let priority = if platform.is_huawei() {
-                huawei_binding_priority(id)
-            } else {
-                u8::MAX
-            };
+            let path = &BUTTON_INFO.get(id).unwrap().path;
             match action {
-                ButtonAction::Binary { action, .. } => {
-                    push_huawei_binding(
-                        platform.is_huawei(),
-                        priority,
-                        binding(action, &path),
-                        &mut bindings,
-                        &mut bindings_core,
-                        &mut bindings_minimal,
-                    );
+                ButtonAction::Binary(action) => {
+                    bindings.push(binding(action, path));
                 }
-                ButtonAction::Scalar { action, .. } => {
-                    push_huawei_binding(
-                        platform.is_huawei(),
-                        priority,
-                        binding(action, &path),
-                        &mut bindings,
-                        &mut bindings_core,
-                        &mut bindings_minimal,
-                    );
+                ButtonAction::Scalar(action) => {
+                    bindings.push(binding(action, path));
                 }
             }
         }
 
-        let left_tracking_pose_path = if platform.is_huawei() {
-            "/user/hand/left/input/aim/pose"
-        } else {
-            "/user/hand/left/input/grip/pose"
-        };
-        let right_tracking_pose_path = if platform.is_huawei() {
-            "/user/hand/right/input/aim/pose"
-        } else {
-            "/user/hand/right/input/grip/pose"
-        };
-        // Poses and haptics belong to every hand based profile, but they are kept apart from the
-        // button bindings so a Huawei profile can be retried without them.
-        let mut bindings_pose = vec![];
-        if platform.is_huawei() {
-            bindings_pose.push(binding(&left_grip_action, left_tracking_pose_path));
-            bindings_pose.push(binding(&right_grip_action, right_tracking_pose_path));
-        } else {
-            bindings.push(binding(&left_grip_action, left_tracking_pose_path));
-            bindings.push(binding(&right_grip_action, right_tracking_pose_path));
-            bindings.push(binding(&left_aim_action, "/user/hand/left/input/aim/pose"));
-            bindings.push(binding(
-                &right_aim_action,
-                "/user/hand/right/input/aim/pose",
-            ));
-        }
+        bindings.push(binding(
+            &left_grip_action,
+            "/user/hand/left/input/grip/pose",
+        ));
+        bindings.push(binding(
+            &right_grip_action,
+            "/user/hand/right/input/grip/pose",
+        ));
+
+        bindings.push(binding(&left_aim_action, "/user/hand/left/input/aim/pose"));
+        bindings.push(binding(
+            &right_aim_action,
+            "/user/hand/right/input/aim/pose",
+        ));
 
         bindings.push(binding(
             &left_vibration_action,
             "/user/hand/left/output/haptic",
         ));
         bindings.push(binding(
-            if platform.is_huawei() {
-                &left_vibration_action
-            } else {
-                &right_vibration_action
-            },
+            &right_vibration_action,
             "/user/hand/right/output/haptic",
         ));
-        if platform.is_huawei() {
-            bindings_pose.push(binding(
-                &left_vibration_action,
-                "/user/hand/left/output/haptic",
-            ));
-            bindings_pose.push(binding(
-                &left_vibration_action,
-                "/user/hand/right/output/haptic",
-            ));
-        }
 
         let multimodal_handle = create_ext_object("MultimodalMeta", Some(true), || {
             MultimodalMeta::new(xr_session.clone(), &extra_extensions, xr_system)
@@ -609,72 +335,14 @@ impl InteractionContext {
         }
 
         // Apply bindings:
-        if platform.is_huawei() {
-            // Only ever bind the profile matching the session the runtime started. Suggesting a
-            // second one crashes inside libvrsdk.so!hxrFindProfileForDevice while the action sets
-            // are attached. Every path of a suggestion must be supported, otherwise the runtime
-            // rejects the whole profile, so walk from the richest set down to the bare minimum.
-            let profile_path = xr_instance.string_to_path(controllers_profile_path).unwrap();
-            let attempts: [(usize, Vec<xr::Binding>); 4] = [
-                (
-                    bindings.len() + bindings_pose.len(),
-                    bindings
-                        .iter()
-                        .copied()
-                        .chain(bindings_pose.iter().copied())
-                        .collect(),
-                ),
-                (
-                    bindings_core.len() + bindings_pose.len(),
-                    bindings_core
-                        .iter()
-                        .copied()
-                        .chain(bindings_pose.iter().copied())
-                        .collect(),
-                ),
-                (
-                    bindings_minimal.len() + bindings_pose.len(),
-                    bindings_minimal
-                        .iter()
-                        .copied()
-                        .chain(bindings_pose.iter().copied())
-                        .collect(),
-                ),
-                (bindings_minimal.len(), bindings_minimal.clone()),
-            ];
-            let mut accepted = false;
-            for (attempt_index, (binding_count, bindings)) in attempts.into_iter().enumerate() {
-                if binding_count == 0 {
-                    continue;
-                }
-                match xr_instance.suggest_interaction_profile_bindings(profile_path, &bindings) {
-                    Ok(()) => {
-                        accepted = true;
-                        info!(
-                            "Huawei {controllers_profile_path} bound (attempt {attempt_index}, {binding_count} bindings)."
-                        );
-                        break;
-                    }
-                    Err(e) => warn!(
-                        "Huawei {controllers_profile_path} attempt {attempt_index} rejected ({e:?})."
-                    ),
-                }
-            }
-            if !accepted {
-                warn!(
-                    "Huawei {controllers_profile_path} could not be bound: no controller input will reach SteamVR."
-                );
-            }
-        } else {
-            xr_instance
-                .suggest_interaction_profile_bindings(
-                    xr_instance
-                        .string_to_path(controllers_profile_path)
-                        .unwrap(),
-                    &bindings,
-                )
-                .unwrap();
-        }
+        xr_instance
+            .suggest_interaction_profile_bindings(
+                xr_instance
+                    .string_to_path(controllers_profile_path)
+                    .unwrap(),
+                &bindings,
+            )
+            .unwrap();
 
         // Pico headsets require calling get_system_properties to test for extensions, because all
         // extensions function pointers are available even if the feature is not supported by the
@@ -718,71 +386,18 @@ impl InteractionContext {
 
         xr_session.attach_action_sets(&[&action_set]).unwrap();
 
-        // Diagnostic only: the runtime reports which profile it actually selected. Comparing it
-        // with the one bound above tells whether the session degree was guessed correctly.
-        if platform.is_huawei() {
-            for (name, path) in [("left", left_hand_path), ("right", right_hand_path)] {
-                match xr_session.current_interaction_profile(path) {
-                    Ok(profile) if profile == xr::Path::NULL => warn!(
-                        "[HVR-DIAG] Huawei runtime reports no interaction profile for the {name} hand."
-                    ),
-                    Ok(profile) => info!(
-                        "[HVR-DIAG] Huawei runtime active profile for the {name} hand: {} (bound: {controllers_profile_path}).",
-                        xr_instance
-                            .path_to_string(profile)
-                            .unwrap_or_else(|_| "<unknown>".into())
-                    ),
-                    Err(e) => {
-                        warn!("[HVR-DIAG] Huawei active profile query failed for the {name} hand: {e:?}")
-                    }
-                }
-            }
-        }
-
         let left_grip_space = left_grip_action
-            .create_space(
-                xr_session.clone(),
-                if platform.is_huawei() {
-                    left_hand_path
-                } else {
-                    xr::Path::NULL
-                },
-                xr::Posef::IDENTITY,
-            )
+            .create_space(xr_session.clone(), xr::Path::NULL, xr::Posef::IDENTITY)
             .unwrap();
         let right_grip_space = right_grip_action
-            .create_space(
-                xr_session.clone(),
-                if platform.is_huawei() {
-                    right_hand_path
-                } else {
-                    xr::Path::NULL
-                },
-                xr::Posef::IDENTITY,
-            )
+            .create_space(xr_session.clone(), xr::Path::NULL, xr::Posef::IDENTITY)
             .unwrap();
 
         let left_aim_space = left_aim_action
-            .create_space(
-                xr_session.clone(),
-                if platform.is_huawei() {
-                    left_hand_path
-                } else {
-                    xr::Path::NULL
-                },
-                xr::Posef::IDENTITY,
-            )
+            .create_space(xr_session.clone(), xr::Path::NULL, xr::Posef::IDENTITY)
             .unwrap();
         let right_aim_space = right_aim_action
-            .create_space(
-                xr_session.clone(),
-                if platform.is_huawei() {
-                    right_hand_path
-                } else {
-                    xr::Path::NULL
-                },
-                xr::Posef::IDENTITY,
-            )
+            .create_space(xr_session.clone(), xr::Path::NULL, xr::Posef::IDENTITY)
             .unwrap();
 
         let left_hand_tracker = create_ext_object("HandTracker (left)", Some(true), || {
@@ -820,11 +435,6 @@ impl InteractionContext {
                 HandInteraction {
                     controllers_profile_id,
                     pose_offset: get_controller_offset(platform, false),
-                    subaction_path: if platform.is_huawei() {
-                        left_hand_path
-                    } else {
-                        xr::Path::NULL
-                    },
                     grip_action: left_grip_action,
                     grip_space: left_grip_space,
                     aim_action: left_aim_action,
@@ -835,11 +445,6 @@ impl InteractionContext {
                 HandInteraction {
                     controllers_profile_id,
                     pose_offset: get_controller_offset(platform, true),
-                    subaction_path: if platform.is_huawei() {
-                        right_hand_path
-                    } else {
-                        xr::Path::NULL
-                    },
                     grip_action: right_grip_action,
                     grip_space: right_grip_space,
                     aim_action: right_aim_action,
@@ -853,7 +458,6 @@ impl InteractionContext {
             face_sources: FaceSources {
                 combined_eyes_source,
                 eye_tracker_fb: None,
-                #[cfg(not(target_os = "android"))]
                 face_tracker_fb: None,
                 eye_tracker_htc,
                 lip_tracker_htc,
@@ -877,10 +481,7 @@ impl InteractionContext {
         }
         self.multimodal_hands_enabled = false;
         self.face_sources.eye_tracker_fb = None;
-        #[cfg(not(target_os = "android"))]
-        {
-            self.face_sources.face_tracker_fb = None;
-        }
+        self.face_sources.face_tracker_fb = None;
         self.face_sources.face_tracker_pico = None;
         self.body_sources.body_tracker_fb = None;
         self.body_sources.body_tracker_bd = None;
@@ -934,15 +535,11 @@ impl InteractionContext {
             || EyeTrackerSocial::new(&self.xr_session),
         );
 
-        // XR_FB_face_tracking2 is unavailable on the Huawei runtime, see extra_extensions.
-        #[cfg(not(target_os = "android"))]
-        {
-            self.face_sources.face_tracker_fb = create_ext_object(
-                "FaceTracker2FB",
-                config.face_tracking.as_ref().map(|s| s.face_tracking_fb),
-                || FaceTracker2FB::new(self.xr_session.clone(), true, true),
-            );
-        }
+        self.face_sources.face_tracker_fb = create_ext_object(
+            "FaceTracker2FB",
+            config.face_tracking.as_ref().map(|s| s.face_tracking_fb),
+            || FaceTracker2FB::new(self.xr_session.clone(), true, true),
+        );
 
         self.face_sources.face_tracker_pico = create_ext_object(
             "FaceTrackerPico",
@@ -1039,7 +636,6 @@ pub fn get_head_data(
     time: Duration,
     future_time: Duration,
     last_view_params: &[ViewParams; 2],
-    force_view_params_update: bool,
 ) -> Option<(DeviceMotion, Option<[ViewParams; 2]>)> {
     let xr_time = crate::to_xr_time(time);
 
@@ -1124,46 +720,17 @@ pub fn get_head_data(
         .distance(last_view_params[1].pose.position);
     let current_ipd_m = crate::from_xr_vec3(views[1].pose.position)
         .distance(crate::from_xr_vec3(views[0].pose.position));
-    let current_view_params = [
-        ViewParams {
-            pose: motion.pose.inverse() * crate::from_xr_pose(views[0].pose),
-            fov: crate::from_xr_fov(views[0].fov),
-        },
-        ViewParams {
-            pose: motion.pose.inverse() * crate::from_xr_pose(views[1].pose),
-            fov: crate::from_xr_fov(views[1].fov),
-        },
-    ];
-    let fov_changed =
-        current_view_params
-            .iter()
-            .zip(last_view_params)
-            .any(|(current, previous)| {
-                (current.fov.left - previous.fov.left).abs() > FOV_CHANGE_EPS
-                    || (current.fov.right - previous.fov.right).abs() > FOV_CHANGE_EPS
-                    || (current.fov.up - previous.fov.up).abs() > FOV_CHANGE_EPS
-                    || (current.fov.down - previous.fov.down).abs() > FOV_CHANGE_EPS
-            });
-    let view_params = if force_view_params_update
-        || f32::abs(current_ipd_m - last_ipd_m) > IPD_CHANGE_EPS
-        || fov_changed
-    {
-        if platform.is_huawei() && force_view_params_update {
-            warn!(
-                "[HVR-DIAG] Huawei view config: ipd={:.3} mm, left_fov=[{:.2}, {:.2}, {:.2}, {:.2}] deg, right_fov=[{:.2}, {:.2}, {:.2}, {:.2}] deg",
-                current_ipd_m * 1000.0,
-                current_view_params[0].fov.left.to_degrees(),
-                current_view_params[0].fov.right.to_degrees(),
-                current_view_params[0].fov.up.to_degrees(),
-                current_view_params[0].fov.down.to_degrees(),
-                current_view_params[1].fov.left.to_degrees(),
-                current_view_params[1].fov.right.to_degrees(),
-                current_view_params[1].fov.up.to_degrees(),
-                current_view_params[1].fov.down.to_degrees(),
-            );
-        }
-
-        Some(current_view_params)
+    let view_params = if f32::abs(current_ipd_m - last_ipd_m) > IPD_CHANGE_EPS {
+        Some([
+            ViewParams {
+                pose: motion.pose.inverse() * crate::from_xr_pose(views[0].pose),
+                fov: crate::from_xr_fov(views[0].fov),
+            },
+            ViewParams {
+                pose: motion.pose.inverse() * crate::from_xr_pose(views[1].pose),
+                fov: crate::from_xr_fov(views[1].fov),
+            },
+        ])
     } else {
         None
     };
@@ -1186,26 +753,10 @@ pub fn get_hand_data(
 
     let controller_motion = if hand_source
         .grip_action
-        .is_active(xr_session, hand_source.subaction_path)
+        .is_active(xr_session, xr::Path::NULL)
         .unwrap_or(false)
     {
-        // Huawei's legacy OpenXR runtime corrupts the optional XrSpaceVelocity payload: values can
-        // contain controller positions or enormous but finite numbers. Query only XrSpaceLocation,
-        // matching Huawei's official sample, and report zero velocity rather than letting SteamVR
-        // reject an otherwise valid controller pose.
-        let location_and_velocity = if platform.is_huawei() {
-            hand_source
-                .grip_space
-                .locate(reference_space, xr_time)
-                .map(|location| (location, None))
-        } else {
-            hand_source
-                .grip_space
-                .relate(reference_space, xr_time)
-                .map(|(location, velocity)| (location, Some(velocity)))
-        };
-
-        if let Ok((location, velocity)) = location_and_velocity {
+        if let Ok((location, velocity)) = hand_source.grip_space.relate(reference_space, xr_time) {
             let orientation_valid = location
                 .location_flags
                 .contains(xr::SpaceLocationFlags::ORIENTATION_VALID);
@@ -1214,45 +765,17 @@ pub fn get_hand_data(
                 .contains(xr::SpaceLocationFlags::POSITION_VALID);
 
             if orientation_valid {
-                let orientation = crate::from_xr_quat(location.pose.orientation);
-                if orientation.is_finite() {
-                    last_controller_pose.orientation = orientation;
-                }
+                last_controller_pose.orientation = crate::from_xr_quat(location.pose.orientation);
             }
 
             if position_valid {
-                let position = crate::from_xr_vec3(location.pose.position);
-                if position.is_finite() {
-                    last_controller_pose.position = position;
-                }
+                last_controller_pose.position = crate::from_xr_vec3(location.pose.position);
             }
 
             let pose = *last_controller_pose * hand_source.pose_offset;
 
-            let mut linear_velocity = velocity
-                .as_ref()
-                .filter(|velocity| {
-                    velocity
-                        .velocity_flags
-                        .contains(xr::SpaceVelocityFlags::LINEAR_VALID)
-                })
-                .map(|velocity| crate::from_xr_vec3(velocity.linear_velocity))
-                .unwrap_or(Vec3::ZERO);
-            let mut angular_velocity = velocity
-                .as_ref()
-                .filter(|velocity| {
-                    velocity
-                        .velocity_flags
-                        .contains(xr::SpaceVelocityFlags::ANGULAR_VALID)
-                })
-                .map(|velocity| crate::from_xr_vec3(velocity.angular_velocity))
-                .unwrap_or(Vec3::ZERO);
-            if !linear_velocity.is_finite() {
-                linear_velocity = Vec3::ZERO;
-            }
-            if !angular_velocity.is_finite() {
-                angular_velocity = Vec3::ZERO;
-            }
+            let mut linear_velocity = crate::from_xr_vec3(velocity.linear_velocity);
+            let mut angular_velocity = crate::from_xr_vec3(velocity.angular_velocity);
 
             // Some headsets use wrong frame of reference for linear and angular velocities.
             if platform.is_pico() || platform.is_vive() {
@@ -1342,194 +865,39 @@ pub fn get_hand_data(
 
 pub fn update_buttons(
     xr_session: &xr::Session<xr::OpenGlEs>,
-    platform: Platform,
     button_actions: &HashMap<u64, ButtonAction>,
-    last_button_values: &mut HashMap<u64, ButtonValue>,
 ) -> Vec<ButtonEntry> {
     let mut button_entries = Vec::with_capacity(2);
     for (id, action) in button_actions {
         match action {
-            ButtonAction::Binary {
-                action,
-                subaction_path,
-            } => {
-                let Ok(state) = action.state(xr_session, *subaction_path) else {
+            ButtonAction::Binary(action) => {
+                let Ok(state) = action.state(xr_session, xr::Path::NULL) else {
                     continue;
                 };
 
-                let value = ButtonValue::Binary(state.current_state);
-                // 华为 runtime 不设置 changed_since_last_sync（恒为 false），依赖它会让
-                // 所有 Binary 按键永远不上报。改用客户端缓存的 last value 自行判断变化。
-                let changed = if platform.is_huawei() {
-                    last_button_values.get(id) != Some(&value)
-                } else {
-                    state.changed_since_last_sync
-                };
-                if changed {
-                    last_button_values.insert(*id, value);
+                if state.changed_since_last_sync {
                     button_entries.push(ButtonEntry {
                         path_id: *id,
-                        value,
+                        value: ButtonValue::Binary(state.current_state),
                     });
                 }
             }
-            ButtonAction::Scalar {
-                action,
-                subaction_path,
-            } => {
-                if platform.is_huawei()
-                    && (*id == *LEFT_THUMBSTICK_X_ID
-                        || *id == *LEFT_THUMBSTICK_Y_ID
-                        || *id == *RIGHT_THUMBSTICK_X_ID
-                        || *id == *RIGHT_THUMBSTICK_Y_ID)
-                {
-                    continue;
-                }
-
-                let Ok(state) = action.state(xr_session, *subaction_path) else {
+            ButtonAction::Scalar(action) => {
+                let Ok(state) = action.state(xr_session, xr::Path::NULL) else {
                     continue;
                 };
 
-                let value = ButtonValue::Scalar(state.current_state);
-                let changed = if platform.is_huawei() {
-                    last_button_values.get(id) != Some(&value)
-                } else {
-                    state.changed_since_last_sync
-                };
-                if changed {
-                    last_button_values.insert(*id, value);
+                if state.changed_since_last_sync {
                     button_entries.push(ButtonEntry {
                         path_id: *id,
-                        value,
+                        value: ButtonValue::Scalar(state.current_state),
                     });
                 }
             }
         }
-    }
-
-    if platform.is_huawei() {
-        append_huawei_thumbstick_entries(
-            xr_session,
-            button_actions,
-            *LEFT_THUMBSTICK_X_ID,
-            *LEFT_THUMBSTICK_Y_ID,
-            last_button_values,
-            &mut button_entries,
-        );
-        append_huawei_thumbstick_entries(
-            xr_session,
-            button_actions,
-            *RIGHT_THUMBSTICK_X_ID,
-            *RIGHT_THUMBSTICK_Y_ID,
-            last_button_values,
-            &mut button_entries,
-        );
     }
 
     button_entries
-}
-
-// Diagnostic helper: the Huawei remote can only be verified locally, so mirror every button
-// transition into logcat. Requires xrSyncActions to have been called for the current frame.
-pub fn log_huawei_button_changes(
-    xr_session: &xr::Session<xr::OpenGlEs>,
-    button_actions: &HashMap<u64, ButtonAction>,
-) {
-    for (id, action) in button_actions {
-        let Some(button_info) = BUTTON_INFO.get(id) else {
-            continue;
-        };
-
-        match action {
-            ButtonAction::Binary {
-                action,
-                subaction_path,
-            } => {
-                if let Ok(state) = action.state(xr_session, *subaction_path) {
-                    if state.changed_since_last_sync {
-                        info!(
-                            "[HVR-INPUT] {} = {}",
-                            button_info.path, state.current_state
-                        );
-                    }
-                }
-            }
-            ButtonAction::Scalar {
-                action,
-                subaction_path,
-            } => {
-                if let Ok(state) = action.state(xr_session, *subaction_path) {
-                    if state.changed_since_last_sync {
-                        info!(
-                            "[HVR-INPUT] {} = {:.3}",
-                            button_info.path, state.current_state
-                        );
-                    }
-                }
-            }
-        }
-    }
-}
-
-fn append_huawei_thumbstick_entries(
-    xr_session: &xr::Session<xr::OpenGlEs>,
-    button_actions: &HashMap<u64, ButtonAction>,
-    x_id: u64,
-    y_id: u64,
-    last_button_values: &mut HashMap<u64, ButtonValue>,
-    button_entries: &mut Vec<ButtonEntry>,
-) {
-    let Some(ButtonAction::Scalar {
-        action: x_action,
-        subaction_path: x_subaction_path,
-    }) = button_actions.get(&x_id)
-    else {
-        return;
-    };
-    let Some(ButtonAction::Scalar {
-        action: y_action,
-        subaction_path: y_subaction_path,
-    }) = button_actions.get(&y_id)
-    else {
-        return;
-    };
-    let Ok(x_state) = x_action.state(xr_session, *x_subaction_path) else {
-        return;
-    };
-    let Ok(y_state) = y_action.state(xr_session, *y_subaction_path) else {
-        return;
-    };
-
-    // 摇杆用于「选落点」：玩家推动摇杆时，normalize_thumbstick 会把偏离中心(0.5)的位移
-    // 如实上报，游戏据此画出瞬移抛物线的落点；再扣扳机确认移动。
-    //
-    // 静止满偏问题由 normalize_thumbstick 自带的 deadzone(0.12) 解决：华为静止 raw≈(0.49,
-    // 0.46)，归一化后幅度≈0.08 < 0.12，自动归零。此前额外加的 thumbstick/touch 门控是
-    // 多余且有害的——华为 runtime 真机日志恒为 touched:000000，门控会把「正在推动选点」
-    // 的摇杆也强制归零，导致落点选不了、移动曲线画不出来。故移除该门控，只按轴值上报。
-    //
-    // 与 Binary/Scalar 一致：华为 runtime 的 changed_since_last_sync 恒为 false，
-    // 这里用 last value 缓存判断 x/y 是否变化，静止不重复上报、真实位移不漏报。
-    let (x, y) = huawei_input::normalize_thumbstick(x_state.current_state, y_state.current_state);
-
-    let x_value = ButtonValue::Scalar(x);
-    let y_value = ButtonValue::Scalar(y);
-    let x_changed = last_button_values.get(&x_id) != Some(&x_value);
-    let y_changed = last_button_values.get(&y_id) != Some(&y_value);
-    if x_changed || y_changed {
-        last_button_values.insert(x_id, x_value);
-        last_button_values.insert(y_id, y_value);
-        button_entries.extend([
-            ButtonEntry {
-                path_id: x_id,
-                value: x_value,
-            },
-            ButtonEntry {
-                path_id: y_id,
-                value: y_value,
-            },
-        ]);
-    }
 }
 
 pub fn get_eye_gazes(
@@ -1577,23 +945,13 @@ pub fn get_eye_gazes(
 }
 
 pub fn get_fb_face_expression(context: &FaceSources, time: Duration) -> Option<Vec<f32>> {
-    #[cfg(target_os = "android")]
-    {
-        // XR_FB_face_tracking2 is unavailable on the Huawei runtime.
-        let _ = (context, time);
-        None
-    }
+    let xr_time = crate::to_xr_time(time);
 
-    #[cfg(not(target_os = "android"))]
-    {
-        let xr_time = crate::to_xr_time(time);
-
-        context
-            .face_tracker_fb
-            .as_ref()
-            .and_then(|t| t.get_face_expression_weights(xr_time).ok().flatten())
-            .map(|weights| weights.into_iter().collect())
-    }
+    context
+        .face_tracker_fb
+        .as_ref()
+        .and_then(|t| t.get_face_expression_weights(xr_time).ok().flatten())
+        .map(|weights| weights.into_iter().collect())
 }
 
 pub fn get_pico_face_expression(context: &FaceSources, time: Duration) -> Option<Vec<f32>> {

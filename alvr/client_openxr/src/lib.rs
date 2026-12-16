@@ -1,12 +1,6 @@
 mod c_api;
 mod extra_extensions;
 mod graphics;
-#[cfg(target_os = "android")]
-mod huawei_activity;
-mod huawei_input;
-mod huawei_session;
-#[cfg(target_os = "android")]
-mod huawei_runtime;
 mod interaction;
 mod lobby;
 mod passthrough;
@@ -22,7 +16,7 @@ use alvr_common::{
     parking_lot::RwLock,
     Fov, Pose, HAND_LEFT_ID,
 };
-use alvr_graphics::{GraphicsContext, SDR_FORMAT_GL};
+use alvr_graphics::GraphicsContext;
 use alvr_session::{BodyTrackingBDConfig, BodyTrackingSourcesConfig};
 use alvr_system_info::Platform;
 use extra_extensions::{
@@ -34,63 +28,8 @@ use interaction::{InteractionContext, InteractionSourcesConfig};
 use lobby::Lobby;
 use openxr as xr;
 use passthrough::PassthroughLayer;
-#[cfg(target_os = "android")]
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::{ffi::c_void, path::Path, rc::Rc, sync::Arc, thread, time::Duration};
+use std::{path::Path, rc::Rc, sync::Arc, thread, time::Duration};
 use stream::StreamContext;
-
-#[cfg(target_os = "android")]
-static HUAWEI_EXIT_REQUESTED: AtomicBool = AtomicBool::new(false);
-
-/// 华为设备上第三方应用的 main 缓冲区日志会被系统过滤，诊断改写到 crash 缓冲区
-/// （系统不拦截），用 `adb logcat -b crash` 读取。
-pub(crate) mod diag {
-    #[cfg(target_os = "android")]
-    pub fn log(message: &str) {
-        extern "C" {
-            fn __android_log_buf_write(
-                bufid: i32,
-                prio: i32,
-                tag: *const u8,
-                text: *const u8,
-            ) -> i32;
-        }
-
-        const LOG_ID_CRASH: i32 = 4;
-        const ANDROID_LOG_ERROR: i32 = 6;
-
-        let text = std::ffi::CString::new(message.replace('\0', " ")).unwrap_or_default();
-        unsafe {
-            __android_log_buf_write(
-                LOG_ID_CRASH,
-                ANDROID_LOG_ERROR,
-                b"alvr_diag\0".as_ptr(),
-                text.as_ptr() as *const u8,
-            );
-        }
-    }
-
-    #[cfg(not(target_os = "android"))]
-    pub fn log(_message: &str) {}
-
-    #[cfg(target_os = "android")]
-    pub fn log_frame(kind: &str, decoded: bool) {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        static COUNT: AtomicUsize = AtomicUsize::new(0);
-        let n = COUNT.fetch_add(1, Ordering::Relaxed) + 1;
-        if n == 1 || n % 60 == 0 {
-            log(&format!("frame #{n} kind={kind} decoded={decoded}"));
-        }
-    }
-
-    #[cfg(not(target_os = "android"))]
-    pub fn log_frame(_kind: &str, _decoded: bool) {}
-}
-
-#[cfg(target_os = "android")]
-fn request_huawei_exit() {
-    HUAWEI_EXIT_REQUESTED.store(true, Ordering::Release);
-}
 
 fn from_xr_vec3(v: xr::Vector3f) -> Vec3 {
     Vec3::new(v.x, v.y, v.z)
@@ -194,106 +133,30 @@ fn create_session(
     }
 }
 
-#[cfg(target_os = "android")]
-fn create_huawei_session(
-    xr_instance: &xr::Instance,
-    xr_system: xr::SystemId,
-    graphics_context: &alvr_graphics::HuaweiEglContext,
-) -> (
-    xr::Session<xr::OpenGlEs>,
-    xr::FrameWaiter,
-    xr::FrameStream<xr::OpenGlEs>,
-) {
-    graphics_context.make_current();
-    diag::log("create_huawei_session: EGL current, calling xrCreateSession");
-    let session = unsafe {
-        xr_instance
-            .create_session(
-                xr_system,
-                &graphics::huawei_session_create_info(graphics_context),
-            )
-            .unwrap()
-    };
-    diag::log("create_huawei_session: xrCreateSession succeeded");
-    session
-}
-
 pub fn entry_point() {
-    entry_point_with_window(None);
-}
-
-fn entry_point_with_window(_huawei_native_window: Option<*mut c_void>) {
     alvr_client_core::init_logging();
-    info!("[HVR-DIAG] entered OpenXR entry point");
-
-    #[cfg(target_os = "android")]
-    {
-        use std::sync::Once;
-        static HOOK: Once = Once::new();
-        HOOK.call_once(|| {
-            let default_hook = std::panic::take_hook();
-            std::panic::set_hook(Box::new(move |info| {
-                diag::log(&format!(
-                    "PANIC at {:?}: {}",
-                    info.location().map(|l| (l.file(), l.line())),
-                    info
-                ));
-                default_hook(info);
-            }));
-        });
-        diag::log("entry_point_with_window entered");
-    }
 
     let platform = alvr_system_info::platform();
-    info!("[HVR-DIAG] detected platform: {platform}");
 
-    let loader_filename = match platform {
-        Platform::HuaweiVrGlass => "libxr_loader.so".to_owned(),
-        platform => {
-            let suffix = match platform {
-                Platform::Quest1 => "_quest1",
-                Platform::PicoNeo3
-                | Platform::PicoG3
-                | Platform::Pico4
-                | Platform::Pico4Pro
-                | Platform::Pico4Enterprise => "_pico_old",
-                p if p.is_yvr() => "_yvr",
-                Platform::Lynx => "_lynx",
-                _ => "",
-            };
-            format!("libopenxr_loader{suffix}.so")
-        }
+    let loader_suffix = match platform {
+        Platform::Quest1 => "_quest1",
+        Platform::PicoNeo3
+        | Platform::PicoG3
+        | Platform::Pico4
+        | Platform::Pico4Pro
+        | Platform::Pico4Enterprise => "_pico_old",
+        p if p.is_yvr() => "_yvr",
+        Platform::Lynx => "_lynx",
+        _ => "",
     };
-    #[cfg(target_os = "android")]
-    let xr_entry = if platform.is_huawei() {
-        info!("[HVR-DIAG] using directly linked OpenXR library: {loader_filename}");
-        xr::Entry::linked()
-    } else {
-        info!("[HVR-DIAG] loading OpenXR library: {loader_filename}");
-        unsafe { xr::Entry::load_from(Path::new(&loader_filename)).unwrap() }
+    let xr_entry = unsafe {
+        xr::Entry::load_from(Path::new(&format!("libopenxr_loader{loader_suffix}.so"))).unwrap()
     };
-
-    #[cfg(not(target_os = "android"))]
-    let xr_entry = {
-        info!("[HVR-DIAG] loading OpenXR library: {loader_filename}");
-        unsafe { xr::Entry::load_from(Path::new(&loader_filename)).unwrap() }
-    };
-
-    info!("[HVR-DIAG] OpenXR library ready");
 
     #[cfg(target_os = "android")]
-    if !platform.is_huawei() {
-        xr_entry.initialize_android_loader().unwrap();
-    }
+    xr_entry.initialize_android_loader().unwrap();
 
-    info!("[HVR-DIAG] enumerating OpenXR extensions");
-    let available_extensions = match xr_entry.enumerate_extensions() {
-        Ok(extensions) => extensions,
-        Err(error) => {
-            error!("[HVR-DIAG] failed to enumerate OpenXR extensions: {error:?}");
-            return;
-        }
-    };
+    let available_extensions = xr_entry.enumerate_extensions().unwrap();
     alvr_common::info!("OpenXR available extensions: {available_extensions:#?}");
 
     // todo: switch to vulkan
@@ -309,12 +172,7 @@ fn entry_point_with_window(_huawei_native_window: Option<*mut c_void>) {
     exts.fb_composition_layer_settings = available_extensions.fb_composition_layer_settings;
     exts.fb_display_refresh_rate = available_extensions.fb_display_refresh_rate;
     exts.fb_eye_tracking_social = available_extensions.fb_eye_tracking_social;
-    // The vendored Huawei OpenXR bindings predate XR_FB_face_tracking2 and the Huawei runtime
-    // does not expose it; the field only exists on the non-Android bindings.
-    #[cfg(not(target_os = "android"))]
-    {
-        exts.fb_face_tracking2 = available_extensions.fb_face_tracking2;
-    }
+    exts.fb_face_tracking2 = available_extensions.fb_face_tracking2;
     exts.fb_foveation = available_extensions.fb_foveation;
     exts.fb_foveation_configuration = available_extensions.fb_foveation_configuration;
     exts.fb_passthrough = available_extensions.fb_passthrough;
@@ -327,7 +185,7 @@ fn entry_point_with_window(_huawei_native_window: Option<*mut c_void>) {
     {
         exts.khr_android_create_instance = true;
     }
-    exts.khr_convert_timespec_time = available_extensions.khr_convert_timespec_time;
+    exts.khr_convert_timespec_time = true;
     exts.khr_opengl_es_enable = true;
     exts.other = available_extensions
         .other
@@ -345,160 +203,38 @@ fn entry_point_with_window(_huawei_native_window: Option<*mut c_void>) {
         })
         .collect();
 
-    info!("[HVR-DIAG] enumerating OpenXR API layers");
-    let available_layers = match xr_entry.enumerate_layers() {
-        Ok(layers) => layers,
-        Err(error) => {
-            error!("[HVR-DIAG] failed to enumerate OpenXR API layers: {error:?}");
-            return;
-        }
-    };
+    let available_layers = xr_entry.enumerate_layers().unwrap();
     alvr_common::info!("OpenXR available layers: {available_layers:#?}");
 
-    if platform.is_huawei() {
-        info!("[HVR-DIAG] creating OpenXR instance with API version 1.0.3");
-    } else {
-        info!(
-            "[HVR-DIAG] creating OpenXR instance with API version {}",
-            xr::CURRENT_API_VERSION
-        );
-    }
-    let application_info = if platform.is_huawei() {
-        xr::ApplicationInfo {
-            application_name: "HelloXR",
-            application_version: 0,
-            engine_name: "",
-            engine_version: 0,
-        }
-    } else {
-        xr::ApplicationInfo {
-            application_name: "ALVR Client",
-            application_version: 0,
-            engine_name: "ALVR",
-            engine_version: 0,
-        }
-    };
-    let xr_instance = match xr_entry.create_instance(&application_info, &exts, &[]) {
-        Ok(instance) => instance,
-        Err(error) => {
-            error!("[HVR-DIAG] failed to create OpenXR instance: {error:?}");
-            diag::log(&format!("create_instance failed: {error:?}"));
-            return;
-        }
-    };
-    diag::log("OpenXR instance created");
-    info!("[HVR-DIAG] OpenXR instance created");
-
-    // Huawei's official demo queries the mandatory GLES requirements before it initializes EGL.
-    // The legacy runtime uses this call to prepare the graphics path for the later context binding.
-    let huawei_xr_system = if platform.is_huawei() {
-        let instance_properties = xr_instance.properties().unwrap();
-        info!("[HVR-DIAG] Huawei instance properties: {instance_properties:?}");
-
-        let xr_system = xr_instance
-            .system(xr::FormFactor::HEAD_MOUNTED_DISPLAY)
-            .unwrap();
-        let system_properties = xr_instance.system_properties(xr_system).unwrap();
-        let view_configuration_types = xr_instance
-            .enumerate_view_configurations(xr_system)
-            .unwrap();
-        let stereo_properties = xr_instance
-            .view_configuration_properties(xr_system, xr::ViewConfigurationType::PRIMARY_STEREO)
-            .unwrap();
-        let stereo_views = xr_instance
-            .enumerate_view_configuration_views(
-                xr_system,
-                xr::ViewConfigurationType::PRIMARY_STEREO,
-            )
-            .unwrap();
-        let blend_modes = xr_instance
-            .enumerate_environment_blend_modes(xr_system, xr::ViewConfigurationType::PRIMARY_STEREO)
-            .unwrap();
-        info!("[HVR-DIAG] Huawei system properties: {system_properties:?}");
-        info!(
-            "[HVR-DIAG] Huawei pre-session view configuration: types={view_configuration_types:?}, stereo={stereo_properties:?}, views={stereo_views:?}, blend_modes={blend_modes:?}"
-        );
-
-        let requirements = xr_instance
-            .graphics_requirements::<xr::OpenGlEs>(xr_system)
-            .unwrap();
-        info!(
-            "[HVR-DIAG] Huawei GLES requirements queried before EGL: min={:?}, max={:?}",
-            requirements.min_api_version_supported, requirements.max_api_version_supported
-        );
-        Some(xr_system)
-    } else {
-        None
-    };
-    diag::log("Huawei pre-session queries completed");
-
-    #[cfg(target_os = "android")]
-    let mut huawei_egl = platform.is_huawei().then(|| {
-        info!("[HVR-DIAG] creating official-first Huawei EGL context before wgpu");
-        alvr_graphics::HuaweiEglContext::new(
-            _huawei_native_window.expect("Huawei VR requires an Android native window"),
+    let xr_instance = xr_entry
+        .create_instance(
+            &xr::ApplicationInfo {
+                application_name: "ALVR Client",
+                application_version: 0,
+                engine_name: "ALVR",
+                engine_version: 0,
+            },
+            &exts,
+            &[],
         )
-    });
+        .unwrap();
 
-    #[cfg(target_os = "android")]
-    let mut graphics_context_slot: Option<Rc<GraphicsContext>> = if platform.is_huawei() {
-        None
-    } else {
-        info!("[HVR-DIAG] creating OpenGL ES graphics context");
-        Some(Rc::new(GraphicsContext::new_gl()))
-    };
-
-    #[cfg(not(target_os = "android"))]
-    let mut graphics_context_slot: Option<Rc<GraphicsContext>> = {
-        info!("[HVR-DIAG] creating OpenGL ES graphics context");
-        Some(Rc::new(GraphicsContext::new_gl()))
-    };
+    let graphics_context = Rc::new(GraphicsContext::new_gl());
 
     let mut last_lobby_message = String::new();
 
     'session_loop: loop {
-        let xr_system = huawei_xr_system.unwrap_or_else(|| {
-            xr_instance
-                .system(xr::FormFactor::HEAD_MOUNTED_DISPLAY)
-                .unwrap()
-        });
+        let xr_system = xr_instance
+            .system(xr::FormFactor::HEAD_MOUNTED_DISPLAY)
+            .unwrap();
 
         // mandatory call
-        if !platform.is_huawei() {
-            let _ = xr_instance
-                .graphics_requirements::<xr::OpenGlEs>(xr_system)
-                .unwrap();
-        }
+        let _ = xr_instance
+            .graphics_requirements::<xr::OpenGlEs>(xr_system)
+            .unwrap();
 
-        let huawei_official_first = platform.is_huawei() && graphics_context_slot.is_none();
-
-        if platform.is_huawei() && !huawei_official_first {
-            graphics_context_slot.as_ref().unwrap().make_current();
-            #[cfg(target_os = "android")]
-            graphics_context_slot
-                .as_ref()
-                .unwrap()
-                .log_current_egl("before xrCreateSession");
-        }
-
-        #[cfg(target_os = "android")]
-        let (xr_session, mut xr_frame_waiter, mut xr_frame_stream) = if huawei_official_first {
-            info!("[HVR-DIAG] creating Huawei OpenXR Session before any wgpu initialization");
-            create_huawei_session(&xr_instance, xr_system, huawei_egl.as_ref().unwrap())
-        } else {
-            create_session(
-                &xr_instance,
-                xr_system,
-                graphics_context_slot.as_ref().unwrap(),
-            )
-        };
-
-        #[cfg(not(target_os = "android"))]
-        let (xr_session, mut xr_frame_waiter, mut xr_frame_stream) = create_session(
-            &xr_instance,
-            xr_system,
-            graphics_context_slot.as_ref().unwrap(),
-        );
+        let (xr_session, mut xr_frame_waiter, mut xr_frame_stream) =
+            create_session(&xr_instance, xr_system, &graphics_context);
 
         let views_config = xr_instance
             .enumerate_view_configuration_views(
@@ -512,68 +248,8 @@ fn entry_point_with_window(_huawei_native_window: Option<*mut c_void>) {
             views_config[0].recommended_image_rect_width,
             views_config[0].recommended_image_rect_height,
         );
-        info!(
-            "[HVR-DIAG] primary stereo view resolution: {}x{}",
-            default_view_resolution.x, default_view_resolution.y
-        );
 
-        let huawei_lobby_swapchains = if platform.is_huawei() {
-            #[cfg(target_os = "android")]
-            if huawei_official_first {
-                huawei_egl.as_ref().unwrap().make_current();
-            } else {
-                graphics_context_slot.as_ref().unwrap().make_current();
-            }
-            let formats = xr_session.enumerate_swapchain_formats().unwrap();
-            info!(
-                "[HVR-DIAG] Huawei swapchain formats enumerated before interaction setup: {formats:?}"
-            );
-            assert!(
-                formats.contains(&SDR_FORMAT_GL),
-                "Huawei runtime does not advertise the required GL_RGBA8 swapchain format"
-            );
-            #[cfg(target_os = "android")]
-            {
-                if huawei_official_first {
-                    Some(lobby::create_huawei_swapchains(
-                        &xr_session,
-                        default_view_resolution,
-                    ))
-                } else {
-                    Some(lobby::create_swapchains(
-                        &xr_session,
-                        graphics_context_slot.as_ref().unwrap(),
-                        default_view_resolution,
-                        true,
-                    ))
-                }
-            }
-
-            #[cfg(not(target_os = "android"))]
-            unreachable!("Huawei VR Glass is only supported on Android")
-        } else {
-            None
-        };
-
-        #[cfg(target_os = "android")]
-        if huawei_official_first {
-            info!(
-                "[HVR-DIAG] OpenXR swapchains enumerated; adopting the proven Huawei EGL context in wgpu"
-            );
-            graphics_context_slot = Some(Rc::new(GraphicsContext::from_huawei_egl(
-                huawei_egl.take().unwrap(),
-            )));
-        }
-
-        let graphics_context = Rc::clone(graphics_context_slot.as_ref().unwrap());
-        graphics_context.make_current();
-
-        let refresh_rates = if platform.is_huawei() {
-            // HVRSDK 3.5 does not expose XR_FB_display_refresh_rate. The physical panel runs at
-            // 70 Hz, so that is the default; 90 Hz is also advertised so the server can be set to
-            // it explicitly (e.g. via a custom preferred_fps) when the setup can sustain it.
-            vec![70.0, 90.0]
-        } else if exts.fb_display_refresh_rate {
+        let refresh_rates = if exts.fb_display_refresh_rate {
             xr_session.enumerate_display_refresh_rates().unwrap()
         } else {
             vec![90.0]
@@ -588,9 +264,7 @@ fn entry_point_with_window(_huawei_native_window: Option<*mut c_void>) {
         let capabilities = ClientCapabilities {
             default_view_resolution,
             refresh_rates,
-            // The Huawei direct framebuffer renderer does not yet implement ALVR's fixed
-            // foveated encoding inverse mapping. Keep the server on a linear stereo stream.
-            foveated_encoding: platform != Platform::Unknown && !platform.is_huawei(),
+            foveated_encoding: platform != Platform::Unknown,
             encoder_high_profile: platform != Platform::Unknown,
             encoder_10_bits: platform != Platform::Unknown,
             encoder_av1: matches!(
@@ -618,7 +292,6 @@ fn entry_point_with_window(_huawei_native_window: Option<*mut c_void>) {
             platform,
             default_view_resolution,
             &last_lobby_message,
-            huawei_lobby_swapchains,
         );
         let lobby_body_tracking_config = BodyTrackingSourcesConfig {
             body_tracking_fb: Switch::Disabled,
@@ -642,12 +315,6 @@ fn entry_point_with_window(_huawei_native_window: Option<*mut c_void>) {
 
         let mut event_storage = xr::EventDataBuffer::new();
         'render_loop: loop {
-            #[cfg(target_os = "android")]
-            if platform.is_huawei() && HUAWEI_EXIT_REQUESTED.load(Ordering::Acquire) {
-                info!("[HVR-DIAG] Huawei Activity requested OpenXR shutdown");
-                break 'session_loop;
-            }
-
             while let Some(event) = xr_instance.poll_event(&mut event_storage).unwrap() {
                 match event {
                     xr::Event::EventsLost(event) => {
@@ -721,7 +388,6 @@ fn entry_point_with_window(_huawei_native_window: Option<*mut c_void>) {
                         lobby.update_hud_message(&message);
                     }
                     ClientCoreEvent::StreamingStarted(config) => {
-                        diag::log("client core: StreamingStarted");
                         let config = ParsedStreamConfig::new(&config);
 
                         let context = StreamContext::new(
@@ -740,7 +406,6 @@ fn entry_point_with_window(_huawei_native_window: Option<*mut c_void>) {
                         stream_context = Some(context);
                     }
                     ClientCoreEvent::StreamingStopped => {
-                        diag::log("client core: StreamingStopped");
                         if passthrough_layer.is_none() {
                             passthrough_layer = PassthroughLayer::new(&xr_session, platform).ok();
                         }
@@ -758,14 +423,13 @@ fn entry_point_with_window(_huawei_native_window: Option<*mut c_void>) {
                         amplitude,
                     } => {
                         let idx = if device_id == *HAND_LEFT_ID { 0 } else { 1 };
-                        let interaction_context_lock = interaction_context.read();
-                        let hand_interaction = &interaction_context_lock.hands_interaction[idx];
+                        let action =
+                            &interaction_context.read().hands_interaction[idx].vibration_action;
 
-                        hand_interaction
-                            .vibration_action
+                        action
                             .apply_feedback(
                                 &xr_session,
-                                hand_interaction.subaction_path,
+                                xr::Path::NULL,
                                 &xr::HapticVibration::new()
                                     .amplitude(amplitude.clamp(0.0, 1.0))
                                     .frequency(frequency.max(0.0))
@@ -774,21 +438,8 @@ fn entry_point_with_window(_huawei_native_window: Option<*mut c_void>) {
                             .unwrap();
                     }
                     ClientCoreEvent::DecoderConfig { codec, config_nal } => {
-                        diag::log(&format!(
-                            "decoder config: codec={codec:?}, nal_len={}",
-                            config_nal.len()
-                        ));
                         if let Some(stream) = &mut stream_context {
                             stream.maybe_initialize_decoder(codec, config_nal);
-                        }
-                    }
-                    ClientCoreEvent::PlayspaceBounds(points) => {
-                        diag::log(&format!(
-                            "SteamVR room bounds: {} points",
-                            points.len()
-                        ));
-                        if let Some(stream) = &mut stream_context {
-                            stream.update_playspace_bounds(points);
                         }
                     }
                     ClientCoreEvent::RealTimeConfig(config) => {
@@ -817,9 +468,6 @@ fn entry_point_with_window(_huawei_native_window: Option<*mut c_void>) {
             let vsync_time =
                 Duration::from_nanos(frame_state.predicted_display_time.as_nanos() as _);
 
-            // 回退到 LHT02 原版的首帧处理：单次 begin，不做 pre-begin sync_actions，也不重试。
-            // baef04cf 曾改为「pre-begin sync_actions + begin 失败重试 20 次」，但在华为运行时
-            // 下 20 次全部 ERROR_VALIDATION_FAILURE，continue 后 xrWaitFrame 永久阻塞导致黑屏。
             xr_frame_stream.begin().unwrap();
 
             if !frame_state.should_render {
@@ -838,7 +486,6 @@ fn entry_point_with_window(_huawei_native_window: Option<*mut c_void>) {
             let (layer, display_time) = if let Some(stream) = &mut stream_context {
                 stream.render(frame_interval, vsync_time)
             } else {
-                diag::log_frame("lobby", true);
                 (lobby.render(vsync_time), vsync_time)
             };
 
@@ -849,12 +496,7 @@ fn entry_point_with_window(_huawei_native_window: Option<*mut c_void>) {
                     &[&layer.build()]
                 };
 
-            // Huawei's legacy runtime moves the application EGL context to its compositor after
-            // releasing the acquired images. The official sample calls xrEndFrame directly;
-            // trying to reclaim the context here fails with EGL_BAD_ACCESS.
-            if !platform.is_huawei() {
-                graphics_context.make_current();
-            }
+            graphics_context.make_current();
             let res = xr_frame_stream.end(
                 to_xr_time(display_time),
                 xr::EnvironmentBlendMode::OPAQUE,
@@ -864,7 +506,6 @@ fn entry_point_with_window(_huawei_native_window: Option<*mut c_void>) {
             if let Err(e) = res {
                 let time = to_xr_time(display_time);
                 error!("End frame failed! {e}, timestamp: {display_time:?}, time: {time:?}");
-                diag::log(&format!("xrEndFrame failed: {e}"));
 
                 if !platform.is_vive() {
                     xr_frame_stream
@@ -875,8 +516,6 @@ fn entry_point_with_window(_huawei_native_window: Option<*mut c_void>) {
                         )
                         .unwrap();
                 }
-            } else {
-                diag::log_frame("present", true);
             }
         }
     }
@@ -886,10 +525,6 @@ fn entry_point_with_window(_huawei_native_window: Option<*mut c_void>) {
 
 #[allow(unused)]
 fn xr_runtime_now(xr_instance: &xr::Instance) -> Option<xr::Time> {
-    if xr_instance.exts().khr_convert_timespec_time.is_none() {
-        return None;
-    }
-
     xr_instance
         .now()
         .ok()
@@ -897,77 +532,22 @@ fn xr_runtime_now(xr_instance: &xr::Instance) -> Option<xr::Time> {
 }
 
 #[cfg(target_os = "android")]
-fn spawn_rendering_thread(
-    huawei_window: Option<ndk::native_window::NativeWindow>,
-) -> thread::JoinHandle<()> {
-    if huawei_window.is_some() {
-        HUAWEI_EXIT_REQUESTED.store(false, Ordering::Release);
-    }
-
-    thread::Builder::new()
-        .name("alvr-render".into())
-        .spawn(move || {
-            info!("[HVR-DIAG] render thread started");
-
-            // workaround for the Pico runtime
-            let context = ndk_context::android_context();
-            info!("[HVR-DIAG] Android NDK context acquired");
-            let vm = unsafe { jni::JavaVM::from_raw(context.vm().cast()) }.unwrap();
-            info!("[HVR-DIAG] Java VM acquired");
-            let _env = vm.attach_current_thread().unwrap();
-            info!("[HVR-DIAG] render thread attached to Java VM");
-
-            if let Some(native_window) = huawei_window {
-                let native_window_ptr = native_window.ptr().as_ptr().cast();
-                info!(
-                    "[HVR-DIAG] using Huawei Android native window: {}x{}",
-                    native_window.width(),
-                    native_window.height()
-                );
-                entry_point_with_window(Some(native_window_ptr));
-                drop(native_window);
-            } else {
-                entry_point();
-            }
-            info!("[HVR-DIAG] OpenXR entry point returned");
-        })
-        .unwrap()
-}
-
-#[cfg(target_os = "android")]
 #[no_mangle]
 fn android_main(app: android_activity::AndroidApp) {
     use android_activity::{InputStatus, MainEvent, PollEvent};
 
-    alvr_client_core::init_logging();
-    info!("[HVR-DIAG] android_main entered");
+    let rendering_thread = thread::spawn(|| {
+        // workaround for the Pico runtime
+        let context = ndk_context::android_context();
+        let vm = unsafe { jni::JavaVM::from_raw(context.vm().cast()) }.unwrap();
+        let _env = vm.attach_current_thread().unwrap();
 
-    let is_huawei = alvr_system_info::platform().is_huawei();
-
-    if is_huawei {
-        info!("[HVR-DIAG] initializing Huawei VR SDK Service bridge");
-        if let Err(error) = huawei_runtime::initialize() {
-            error!("[HVR-DIAG] Huawei VR SDK Service bridge initialization failed: {error}");
-            return;
-        }
-        info!("[HVR-DIAG] Huawei VR SDK Service bridge initialized");
-    }
-
-    let mut rendering_thread = (!is_huawei).then(|| spawn_rendering_thread(None));
+        entry_point();
+    });
 
     let mut should_quit = false;
     while !should_quit {
         app.poll_events(Some(Duration::from_millis(100)), |event| match event {
-            PollEvent::Main(MainEvent::InitWindow { .. }) if is_huawei => {
-                if rendering_thread.is_none() {
-                    if let Some(native_window) = app.native_window() {
-                        info!("[HVR-DIAG] Huawei InitWindow received");
-                        rendering_thread = Some(spawn_rendering_thread(Some(native_window)));
-                    } else {
-                        error!("[HVR-DIAG] Huawei InitWindow has no native window");
-                    }
-                }
-            }
             PollEvent::Main(MainEvent::Destroy) => {
                 should_quit = true;
             }
@@ -981,7 +561,5 @@ fn android_main(app: android_activity::AndroidApp) {
     }
 
     // Note: the quit event is sent from OpenXR too, this will return rather quicly.
-    if let Some(rendering_thread) = rendering_thread {
-        rendering_thread.join().unwrap();
-    }
+    rendering_thread.join().unwrap();
 }

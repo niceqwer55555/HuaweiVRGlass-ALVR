@@ -1,0 +1,129 @@
+name: Build General ALVR Client
+
+# =============================================================================
+# 通用版 ALVR 客户端自动编译 + 上传工作流（general-client 分支专用）
+#
+# 与 build-huawei-windows.yml 的区别：
+#   - 只编译通用 OpenXR 客户端（alvr.client.stable / arm64-v8a），不含任何华为私有
+#     OpenXR loader / SDK；标准 loader 由 xtask 从 Khronos 官方下载。
+#   - 不改服务端。客户端协议与 20.14.1 服务端保持一致，可直接连接当前华为专版
+#     服务端（服务端仅在 bincode 枚举末尾追加 PlayspaceBounds 且不下发，字节兼容）。
+#   - 发布到独立 tag：general-client-v*，不污染 huawei-vr-glass-v* 的 Release。
+#
+# 触发：
+#   - push general-client-v* 标签 -> 自动编译并发布 Release
+#   - 手动 workflow_dispatch
+#
+# 凭证：GH_TOKEN 走 secrets.RELEASE_PAT 或内置 GITHUB_TOKEN，绝不写明文。
+# =============================================================================
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag，例如 general-client-v20.14.1"
+        required: true
+        default: "general-client-v20.14.1"
+      release_name:
+        description: "Release 标题"
+        required: false
+        default: "ALVR 通用客户端 (标准 OpenXR / arm64)"
+  push:
+    tags:
+      - "general-client-v*"
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  RUST_BACKTRACE: 1
+
+jobs:
+  build-client-general:
+    name: 通用客户端 (Android arm64, 标准 OpenXR)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: "platforms;android-32"
+          log-accepted-android-sdk-licenses: true
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: r26b
+
+      # 通用客户端用 git 版 openxrs（Ralith/openxrs rev 9270509d），不依赖
+      # 华为私有 openxrs-huawei；无需重建任何占位 crate。
+      - name: 编译并打包通用客户端
+        id: build
+        env:
+          RUST_BACKTRACE: 1
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: |
+          set -e
+          cargo xtask package-client --ci 2>&1 | tee "$RUNNER_TEMP/build-client.log"
+          APK="build/alvr_client_android/alvr_client_android.apk"
+          test -f "$APK" || { echo "::error title=APK缺失::未找到 $APK"; exit 1; }
+          mkdir -p artifacts
+          cp "$APK" artifacts/ALVR-General-Client-arm64.apk
+          echo "apk=artifacts/ALVR-General-Client-arm64.apk" >> "$GITHUB_OUTPUT"
+          ls -lh "$APK"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: general-client-apk
+          path: ${{ steps.build.outputs.apk }}
+          if-no-files-found: error
+
+  release:
+    name: 上传到 Release
+    needs: [build-client-general]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: 解析 tag / 仓库
+        id: meta
+        shell: bash
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+          RELEASE_REPO: ${{ vars.RELEASE_REPO || github.repository }}
+        run: |
+          TAG="${INPUT_TAG:-$REF_NAME}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "repo=$RELEASE_REPO" >> "$GITHUB_OUTPUT"
+
+      - name: 发布 Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PAT || secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          REPO: ${{ steps.meta.outputs.repo }}
+          NAME: ${{ github.event.inputs.release_name || 'ALVR 通用客户端 (标准 OpenXR / arm64)' }}
+        run: |
+          set -e
+          gh --version
+          if ! gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "$REPO" --title "$NAME" --generate-notes
+          fi
+          gh release upload "$TAG" artifacts/ALVR-General-Client-arm64.apk \
+            --repo "$REPO" --clobber
