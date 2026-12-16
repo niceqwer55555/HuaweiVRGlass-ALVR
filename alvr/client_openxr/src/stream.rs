@@ -301,6 +301,14 @@ impl StreamContext {
         let new_config = VideoDecoderConfig {
             codec,
             force_software_decoder: self.config.force_software_decoder,
+            // The following fields were added to VideoDecoderConfig by the Huawei
+            // fork of alvr_client_core. Use generic (non-Huawei) defaults here.
+            use_hisi_decoder: false,
+            image_reader_max_images: 10,
+            prefer_latest_frame: false,
+            retain_last_frame: false,
+            render_output_immediately: false,
+            configured_frame_size: None,
             max_buffering_frames: self.config.max_buffering_frames,
             buffering_history_weight: self.config.buffering_history_weight,
             options: self.config.decoder_options.clone(),

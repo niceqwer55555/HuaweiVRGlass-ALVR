@@ -453,6 +453,10 @@ pub fn entry_point() {
                             stream.update_real_time_config(&config);
                         }
                     }
+                    // Huawei-fork-only event (SteamVR room bounds). The generic
+                    // client has no use for it; ignore it so the match stays
+                    // exhaustive against the Huawei client_core enum.
+                    ClientCoreEvent::PlayspaceBounds(_) => {}
                 }
             }
 
