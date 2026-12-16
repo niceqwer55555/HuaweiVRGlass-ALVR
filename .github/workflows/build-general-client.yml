@@ -99,6 +99,9 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
+          # 让 APK 直接落到 artifacts/ 根目录，而不是 artifacts/general-client-apk/ 子目录，
+          # 与下方 gh release upload 的 artifacts/ALVR-General-Client-arm64.apk 路径一致。
+          merge-multiple: true
 
       - name: 解析 tag / 仓库
         id: meta
