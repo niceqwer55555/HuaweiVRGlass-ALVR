@@ -598,23 +598,14 @@ fn stream_input_loop(
 
         // Note: When multimodal input is enabled, we are sure that when free hands are used
         // (not holding controllers) the controller data is None.
-        //
-        // cv10 把物理右手绑到 OpenXR /user/hand/left、物理左手绑到 /user/hand/right，
-        // 与服务端约定相反。SWAP_CONTROLLER_HANDS 开启时，把 OpenXR 左手的 motion
-        // 以上报右手 ID 发送，反之亦然；骨骼数组也同步交换，保持 pose/骨骼一致。
-        let (left_report_id, right_report_id) = if crate::SWAP_CONTROLLER_HANDS {
-            (*HAND_RIGHT_ID, *HAND_LEFT_ID)
-        } else {
-            (*HAND_LEFT_ID, *HAND_RIGHT_ID)
-        };
         if int_ctx.multimodal_hands_enabled || left_hand_skeleton.is_none() {
             if let Some(motion) = left_hand_motion {
-                device_motions.push((left_report_id, motion));
+                device_motions.push((*HAND_LEFT_ID, motion));
             }
         }
         if int_ctx.multimodal_hands_enabled || right_hand_skeleton.is_none() {
             if let Some(motion) = right_hand_motion {
-                device_motions.push((right_report_id, motion));
+                device_motions.push((*HAND_RIGHT_ID, motion));
             }
         }
 
@@ -653,15 +644,10 @@ fn stream_input_loop(
             device_motions.append(&mut interaction::get_bd_motion_trackers(now, tracker));
         }
 
-        let hand_skeletons = if crate::SWAP_CONTROLLER_HANDS {
-            [right_hand_skeleton, left_hand_skeleton]
-        } else {
-            [left_hand_skeleton, right_hand_skeleton]
-        };
         core_ctx.send_tracking(
             Duration::from_nanos(now.as_nanos() as u64),
             device_motions,
-            hand_skeletons,
+            [left_hand_skeleton, right_hand_skeleton],
             face_data,
         );
 

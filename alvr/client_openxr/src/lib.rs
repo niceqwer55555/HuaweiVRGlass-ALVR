@@ -14,54 +14,11 @@ use alvr_common::{
     glam::{Quat, UVec2, Vec3},
     info,
     parking_lot::RwLock,
-    Fov, Pose, HAND_LEFT_ID, HAND_RIGHT_ID,
+    Fov, Pose, HAND_LEFT_ID,
 };
 use alvr_graphics::GraphicsContext;
 use alvr_session::{BodyTrackingBDConfig, BodyTrackingSourcesConfig};
 use alvr_system_info::Platform;
-
-// cv10 (Monado) 运行时把物理手柄的左右 role 分配到 OpenXR subaction path 时，
-// 与 SteamVR/ALVR 的约定方向相反：物理右手被绑到 /user/hand/left，物理左手被绑到
-// /user/hand/right，导致 SteamVR 里"右手柄显示成左手柄"。
-// 开启后，客户端在与手柄身份相关的三个通道统一做「OpenXR left <-> 上报 right」镜像：
-//   - 手柄 pose/grip/aim 的 device_id（决定 SteamVR 左右手柄的显示与位置）
-//   - 手部骨骼 (skeleton) 数组顺序（与 pose 手别保持一致）
-//   - 震动 haptic 的目标 action（反馈打到物理正确的手柄）
-// 这样手柄显示、骨骼、震动三者与 cv10 的 role 分配保持自洽。
-// 按键 path_id 不在本开关范围内：按键语义由服务端 emulation mode 决定，
-// cv10 的 touch rebinding 已在 binding 层处理按键，改动它反而容易错。
-// 如果你的 cv10 版本已修正 role 方向，把它改成 false 重新编译即可。
-pub(crate) const SWAP_CONTROLLER_HANDS: bool = true;
-
-// 把服务端下发震动的手别映射到 OpenXR action 的索引：
-// hands_interaction[0] 绑定到 /user/hand/left，[1] 绑定到 /user/hand/right。
-// 不交换时直接一一对应；交换时（cv10 role 方向相反）反转，使震动打到物理正确的手柄。
-fn haptic_action_index(device_id: u64, swap_hands: bool) -> usize {
-    let is_left = device_id == *HAND_LEFT_ID;
-    match (is_left, swap_hands) {
-        (true, false) => 0,
-        (true, true) => 1,
-        (false, false) => 1,
-        (false, true) => 0,
-    }
-}
-
-#[cfg(test)]
-mod hand_swap_tests {
-    use super::*;
-
-    #[test]
-    fn haptic_index_no_swap() {
-        assert_eq!(haptic_action_index(*HAND_LEFT_ID, false), 0);
-        assert_eq!(haptic_action_index(*HAND_RIGHT_ID, false), 1);
-    }
-
-    #[test]
-    fn haptic_index_swapped() {
-        assert_eq!(haptic_action_index(*HAND_LEFT_ID, true), 1);
-        assert_eq!(haptic_action_index(*HAND_RIGHT_ID, true), 0);
-    }
-}
 use extra_extensions::{
     BD_BODY_TRACKING_EXTENSION_NAME, BD_MOTION_TRACKING_EXTENSION_NAME,
     META_BODY_TRACKING_FULL_BODY_EXTENSION_NAME, META_DETACHED_CONTROLLERS_EXTENSION_NAME,
@@ -465,7 +422,7 @@ pub fn entry_point() {
                         frequency,
                         amplitude,
                     } => {
-                        let idx = haptic_action_index(device_id, SWAP_CONTROLLER_HANDS);
+                        let idx = if device_id == *HAND_LEFT_ID { 0 } else { 1 };
                         let action =
                             &interaction_context.read().hands_interaction[idx].vibration_action;
 
