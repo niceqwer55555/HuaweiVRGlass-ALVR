@@ -85,6 +85,16 @@ authorities = "org.khronos.openxr.runtime_broker;org.khronos.openxr.system_runti
 name = "org.khronos.openxr.runtime_broker"
 [[package.metadata.android.queries.package]]
 name = "org.khronos.openxr.system_runtime_broker"
+# cv10 OpenXR runtime and Spatial Desk (pocketxr). Declaring them here keeps
+# them visible to the loader on Android 11+, matching the cv10 manifest SOP.
+[[package.metadata.android.queries.package]]
+name = "org.cv10.monado.out_of_process.launcher_preview"
+[[package.metadata.android.queries.package]]
+name = "org.cv10.monado.out_of_process"
+[[package.metadata.android.queries.package]]
+name = "org.freedesktop.monado.openxr_runtime.out_of_process"
+[[package.metadata.android.queries.package]]
+name = "org.cv10.pocketxr"
 
 [package.metadata.android.application]
 debuggable = false
