@@ -573,36 +573,29 @@ fn stream_input_loop(
 
         let mut device_motions = Vec::with_capacity(3);
 
+        let head_pose = head_motion.pose;
         device_motions.push((*HEAD_ID, head_motion));
 
-        let (left_hand_motion, left_hand_skeleton) = crate::interaction::get_hand_data(
+        let hands_data = crate::interaction::get_hands_data(
             &xr_session,
             platform,
             stage_reference_space,
             now,
             target_time,
-            &int_ctx.hands_interaction[0],
-            &mut last_controller_poses[0],
-            &mut last_palm_poses[0],
-        );
-        let (right_hand_motion, right_hand_skeleton) = crate::interaction::get_hand_data(
-            &xr_session,
-            platform,
-            stage_reference_space,
-            now,
-            target_time,
-            &int_ctx.hands_interaction[1],
-            &mut last_controller_poses[1],
-            &mut last_palm_poses[1],
+            head_pose,
+            int_ctx.cv10_runtime,
+            &int_ctx.hands_interaction,
+            &mut last_controller_poses,
+            &mut last_palm_poses,
         );
 
-        if int_ctx.multimodal_hands_enabled || left_hand_skeleton.is_none() {
-            if let Some(motion) = left_hand_motion {
+        if int_ctx.multimodal_hands_enabled || hands_data.left.1.is_none() {
+            if let Some(motion) = hands_data.left.0 {
                 device_motions.push((*HAND_LEFT_ID, motion));
             }
         }
-        if int_ctx.multimodal_hands_enabled || right_hand_skeleton.is_none() {
-            if let Some(motion) = right_hand_motion {
+        if int_ctx.multimodal_hands_enabled || hands_data.right.1.is_none() {
+            if let Some(motion) = hands_data.right.0 {
                 device_motions.push((*HAND_RIGHT_ID, motion));
             }
         }
@@ -642,7 +635,7 @@ fn stream_input_loop(
             device_motions.append(&mut interaction::get_bd_motion_trackers(now, tracker));
         }
 
-        let hand_skeletons = [left_hand_skeleton, right_hand_skeleton];
+        let hand_skeletons = [hands_data.left.1, hands_data.right.1];
         core_ctx.send_tracking(
             Duration::from_nanos(now.as_nanos() as u64),
             device_motions,
@@ -650,7 +643,12 @@ fn stream_input_loop(
             face_data,
         );
 
-        let button_entries = interaction::update_buttons(&xr_session, &int_ctx.button_actions);
+        let mut button_entries = interaction::update_buttons(&xr_session, &int_ctx.button_actions);
+        if hands_data.left_reported_as_right {
+            for entry in &mut button_entries {
+                entry.path_id = interaction::mirror_button_path_id(entry.path_id);
+            }
+        }
         if !button_entries.is_empty() {
             core_ctx.send_buttons(button_entries);
         }

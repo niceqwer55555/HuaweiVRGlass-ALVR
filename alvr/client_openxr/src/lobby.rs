@@ -112,26 +112,78 @@ impl Lobby {
 
         // future_time doesn't have to be any particular value, just something after vsync_time
         let future_time = vsync_time + Duration::from_millis(80);
-        let left_hand_data = interaction::get_hand_data(
-            &self.xr_session,
-            self.platform,
-            &self.reference_space,
-            vsync_time,
-            future_time,
-            &self.interaction_ctx.read().hands_interaction[0],
-            &mut Pose::default(),
-            &mut Pose::default(),
-        );
-        let right_hand_data = interaction::get_hand_data(
-            &self.xr_session,
-            self.platform,
-            &self.reference_space,
-            vsync_time,
-            future_time,
-            &self.interaction_ctx.read().hands_interaction[1],
-            &mut Pose::default(),
-            &mut Pose::default(),
-        );
+        let head_pose = {
+            let left_eye = crate::from_xr_pose(views[0].pose);
+            let right_eye = crate::from_xr_pose(views[1].pose);
+            Pose {
+                position: (left_eye.position + right_eye.position) * 0.5,
+                orientation: left_eye.orientation,
+            }
+        };
+        let hands_data = {
+            let ictx = self.interaction_ctx.read();
+            interaction::get_hands_data(
+                &self.xr_session,
+                self.platform,
+                &self.reference_space,
+                vsync_time,
+                future_time,
+                head_pose,
+                ictx.cv10_runtime,
+                &ictx.hands_interaction,
+                &mut [Pose::default(); 2],
+                &mut [Pose::default(); 2],
+            )
+        };
+
+        // Diagnostics: log hand state only when it changes, so cv10's role fallback (and the
+        // client-side correction) stays visible in logcat without spamming every frame.
+        {
+            use std::sync::atomic::{AtomicU32, Ordering};
+            static LAST_STATE: AtomicU32 = AtomicU32::new(u32::MAX);
+            let ictx = self.interaction_ctx.read();
+            let left_active = ictx.hands_interaction[0]
+                .grip_action
+                .is_active(&self.xr_session, xr::Path::NULL)
+                .unwrap_or(false);
+            let right_active = ictx.hands_interaction[1]
+                .grip_action
+                .is_active(&self.xr_session, xr::Path::NULL)
+                .unwrap_or(false);
+            let state = (ictx.cv10_runtime as u32)
+                | ((hands_data.left_reported_as_right as u32) << 1)
+                | ((left_active as u32) << 2)
+                | ((right_active as u32) << 3);
+            if LAST_STATE.swap(state, Ordering::Relaxed) != state {
+                let fmt_out = |data: &(Option<alvr_common::DeviceMotion>, Option<[Pose; 26]>) | {
+                    match &data.0 {
+                        Some(m) => format!(
+                            "pos=({:.3},{:.3},{:.3}) rot=({:.2},{:.2},{:.2},{:.2})",
+                            m.pose.position.x,
+                            m.pose.position.y,
+                            m.pose.position.z,
+                            m.pose.orientation.x,
+                            m.pose.orientation.y,
+                            m.pose.orientation.z,
+                            m.pose.orientation.w,
+                        ),
+                        None => "none".to_string(),
+                    }
+                };
+                alvr_common::info!(
+                    "[HAND-DIAG] cv10={} corrected={} left_active={} right_active={} head=({:.2},{:.2},{:.2}) OUT_L={} OUT_R={}",
+                    ictx.cv10_runtime,
+                    hands_data.left_reported_as_right,
+                    left_active,
+                    right_active,
+                    views[0].pose.position.x,
+                    views[0].pose.position.y,
+                    views[0].pose.position.z,
+                    fmt_out(&hands_data.left),
+                    fmt_out(&hands_data.right),
+                );
+            }
+        }
 
         let additional_motions = self
             .interaction_ctx
@@ -202,7 +254,7 @@ impl Lobby {
                     swapchain_index: right_swapchain_idx,
                 },
             ],
-            [left_hand_data, right_hand_data],
+            [hands_data.left, hands_data.right],
             additional_motions,
             body_skeleton,
             body_tracking_type,

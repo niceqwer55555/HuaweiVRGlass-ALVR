@@ -14,7 +14,7 @@ use alvr_common::{
     glam::{Quat, UVec2, Vec3},
     info,
     parking_lot::RwLock,
-    Fov, Pose, HAND_LEFT_ID,
+    Fov, Pose, HAND_LEFT_ID, HAND_RIGHT_ID,
 };
 use alvr_graphics::GraphicsContext;
 use alvr_session::{BodyTrackingBDConfig, BodyTrackingSourcesConfig};
@@ -165,6 +165,11 @@ pub fn entry_point() {
     let available_extensions = xr_entry.enumerate_extensions().unwrap();
     alvr_common::info!("OpenXR available extensions: {available_extensions:#?}");
 
+    // cv10 (Huawei Monado runtime) advertises the Huawei controller interaction extension. Its
+    // dynamic role fallback needs a client-side correction (see interaction.rs).
+    let cv10_runtime = available_extensions.huawei_controller_interaction;
+    alvr_common::info!("cv10_runtime={cv10_runtime}");
+
     // todo: switch to vulkan
     assert!(available_extensions.khr_opengl_es_enable);
 
@@ -289,6 +294,7 @@ pub fn entry_point() {
             exts.other.clone(),
             xr_system,
             platform,
+            cv10_runtime,
         )));
 
         let mut lobby = Lobby::new(
@@ -428,7 +434,25 @@ pub fn entry_point() {
                         frequency,
                         amplitude,
                     } => {
-                        let idx = haptic_action_index(device_id);
+                        let mut idx = haptic_action_index(device_id);
+                        {
+                            let ictx = interaction_context.read();
+                            if ictx.cv10_runtime && device_id == *HAND_RIGHT_ID {
+                                // cv10's fallback moved the physical controller into the left slot;
+                                // its haptic output is bound to the left vibration action.
+                                let left_active = ictx.hands_interaction[0]
+                                    .grip_action
+                                    .is_active(&xr_session, xr::Path::NULL)
+                                    .unwrap_or(false);
+                                let right_active = ictx.hands_interaction[1]
+                                    .grip_action
+                                    .is_active(&xr_session, xr::Path::NULL)
+                                    .unwrap_or(false);
+                                if left_active && !right_active {
+                                    idx = 0;
+                                }
+                            }
+                        }
                         let action =
                             &interaction_context.read().hands_interaction[idx].vibration_action;
 

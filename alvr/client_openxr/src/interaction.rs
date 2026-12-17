@@ -168,6 +168,9 @@ pub struct InteractionContext {
     xr_system: xr::SystemId,
     extra_extensions: Vec<String>,
     platform: Platform,
+    /// True when the runtime exposes the Huawei controller interaction extension (cv10/Monado
+    /// based Huawei runtime). Used to undo cv10's single-left-hand role fallback.
+    pub cv10_runtime: bool,
     pub action_set: xr::ActionSet,
     pub button_actions: HashMap<u64, ButtonAction>,
     pub hands_interaction: [HandInteraction; 2],
@@ -183,6 +186,7 @@ impl InteractionContext {
         extra_extensions: Vec<String>,
         xr_system: xr::SystemId,
         platform: Platform,
+        cv10_runtime: bool,
     ) -> Self {
         let xr_instance = xr_session.instance();
 
@@ -429,6 +433,7 @@ impl InteractionContext {
             xr_system,
             extra_extensions,
             platform,
+            cv10_runtime,
             action_set,
             button_actions,
             hands_interaction: [
@@ -861,6 +866,130 @@ pub fn get_hand_data(
     };
 
     (controller_motion, hand_joints)
+}
+
+pub struct HandsData {
+    pub left: (Option<DeviceMotion>, Option<[Pose; 26]>),
+    pub right: (Option<DeviceMotion>, Option<[Pose; 26]>),
+    /// True when cv10's single-left-hand fallback was undone for this frame: the OpenXR left
+    /// hand data has been mirrored and is reported as the right hand.
+    pub left_reported_as_right: bool,
+}
+
+/// Mirrors a pose across the sagittal plane (local YZ plane) of `head_pose`.
+fn mirror_pose_across_head(pose: Pose, head_pose: Pose) -> Pose {
+    let local = head_pose.inverse() * pose;
+    let mirrored = Pose {
+        position: Vec3::new(-local.position.x, local.position.y, local.position.z),
+        orientation: Quat::from_xyzw(
+            local.orientation.x,
+            -local.orientation.y,
+            -local.orientation.z,
+            local.orientation.w,
+        ),
+    };
+    head_pose * mirrored
+}
+
+fn mirror_motion_across_head(motion: DeviceMotion, head_pose: Pose) -> DeviceMotion {
+    // Linear velocity is a free vector: mirror the X component in head-local space.
+    let linear_local = head_pose.orientation.inverse() * motion.linear_velocity;
+    let linear_mirrored = Vec3::new(-linear_local.x, linear_local.y, linear_local.z);
+    // Angular velocity is an axial vector: under a reflection it picks up the extra minus sign,
+    // so the Y and Z components flip in head-local space.
+    let angular_local = head_pose.orientation.inverse() * motion.angular_velocity;
+    let angular_mirrored = Vec3::new(angular_local.x, -angular_local.y, -angular_local.z);
+
+    DeviceMotion {
+        pose: mirror_pose_across_head(motion.pose, head_pose),
+        linear_velocity: head_pose.orientation * linear_mirrored,
+        angular_velocity: head_pose.orientation * angular_mirrored,
+    }
+}
+
+/// cv10 (Monado) assigns controller roles dynamically: with the role preference
+/// `left=PHONE, right=CF20`, when the phone provides no fresh controller data the runtime moves
+/// the physical controller into the left slot, mirrors its pose to the left hand and leaves the
+/// right slot empty. ALVR then faithfully forwards `/user/hand/left`, so the right-hand controller
+/// shows up on the left.
+///
+/// Since cv10 cannot be changed, undo the fallback on the client side: when this is a cv10 runtime
+/// and only the left hand is active, present that hand as the right hand (mirrored back across the
+/// head's sagittal plane) and drop the left hand. Buttons and haptics are remapped accordingly by
+/// the callers.
+#[expect(clippy::too_many_arguments)]
+pub fn get_hands_data(
+    xr_session: &xr::Session<xr::OpenGlEs>,
+    platform: Platform,
+    reference_space: &xr::Space,
+    time: Duration,
+    future_time: Duration,
+    head_pose: Pose,
+    cv10_runtime: bool,
+    hands_interaction: &[HandInteraction; 2],
+    last_controller_poses: &mut [Pose; 2],
+    last_palm_poses: &mut [Pose; 2],
+) -> HandsData {
+    let left_active = hands_interaction[0]
+        .grip_action
+        .is_active(xr_session, xr::Path::NULL)
+        .unwrap_or(false);
+    let right_active = hands_interaction[1]
+        .grip_action
+        .is_active(xr_session, xr::Path::NULL)
+        .unwrap_or(false);
+
+    let left = get_hand_data(
+        xr_session,
+        platform,
+        reference_space,
+        time,
+        future_time,
+        &hands_interaction[0],
+        &mut last_controller_poses[0],
+        &mut last_palm_poses[0],
+    );
+    let right = get_hand_data(
+        xr_session,
+        platform,
+        reference_space,
+        time,
+        future_time,
+        &hands_interaction[1],
+        &mut last_controller_poses[1],
+        &mut last_palm_poses[1],
+    );
+
+    if cv10_runtime && left_active && !right_active {
+        let (motion, skeleton) = left;
+        HandsData {
+            left: (None, None),
+            right: (
+                motion.map(|m| mirror_motion_across_head(m, head_pose)),
+                skeleton.map(|joints| joints.map(|p| mirror_pose_across_head(p, head_pose))),
+            ),
+            left_reported_as_right: true,
+        }
+    } else {
+        HandsData {
+            left,
+            right,
+            left_reported_as_right: false,
+        }
+    }
+}
+
+/// Remaps a button path id bound to the OpenXR left hand to the corresponding right hand path,
+/// for frames where `HandsData::left_reported_as_right` is set.
+pub fn mirror_button_path_id(path_id: u64) -> u64 {
+    if let Some(info) = BUTTON_INFO.get(&path_id) {
+        if info.device_id == *HAND_LEFT_ID {
+            if let Some(rest) = info.path.strip_prefix("/user/hand/left/") {
+                return alvr_common::hash_string(&format!("/user/hand/right/{rest}"));
+            }
+        }
+    }
+    path_id
 }
 
 pub fn update_buttons(
