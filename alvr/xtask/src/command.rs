@@ -7,7 +7,15 @@ pub fn zip(sh: &Shell, source: &Path) -> Result<(), xshell::Error> {
 }
 
 pub fn unzip(sh: &Shell, source: &Path, destination: &Path) -> Result<(), xshell::Error> {
-    cmd!(sh, "unzip {source} -d {destination}").run()
+    if cfg!(windows) {
+        cmd!(
+            sh,
+            "powershell -NoProfile -Command Expand-Archive -LiteralPath {source} -DestinationPath {destination} -Force"
+        )
+        .run()
+    } else {
+        cmd!(sh, "unzip {source} -d {destination}").run()
+    }
 }
 
 pub fn untar(sh: &Shell, source: &Path, destination: &Path) -> Result<(), xshell::Error> {
